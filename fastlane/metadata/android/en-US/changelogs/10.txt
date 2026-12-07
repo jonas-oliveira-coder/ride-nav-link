@@ -1,0 +1,5 @@
+- Added individual Bajaj bike model selector (Dominar, Pulsar, Freedom) with family filters and cluster-aware roundabout logic.
+- Added Google Maps road alerts (police, speed camera, crash, hazard) as brief 4s cluster call banners.
+- Improved close-range GPS countdown and icon-proof final-leg arrival detection.
+- Fixed WhatsApp incoming call caller names and added "Allow all the time" location prompt.
+- New Material 3 switches, cleaner icons, optional odometer toggle, and PIX/Ko-fi support.

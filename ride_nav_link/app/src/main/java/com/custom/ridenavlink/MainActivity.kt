@@ -37,13 +37,13 @@ import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import android.location.Location
@@ -62,12 +62,7 @@ class MainActivity : Activity() {
 
     companion object {
         private const val KEY_ACTIVE_TAB = "active_tab"
-        private const val KEY_CALLER_NAME = "caller_name"
-        private const val KEY_ALERT_MSG = "alert_msg"
         private const val KEY_SCROLL_Y = "scroll_y"
-        private const val KEY_BLINK_SIM = "nav_blink_sim"
-        private const val KEY_ROUNDABOUT_SEL = "nav_roundabout_sel"
-        private const val REQ_COMPANION_ALIAS = 201
     }
 
     private lateinit var app: BajajBridgeApp
@@ -83,11 +78,9 @@ class MainActivity : Activity() {
 
     // Estado persistente de UI
     private var activeTabIndex = 0
-    private var savedCallerName = ""
-    private var savedAlertMessage = ""
     private var savedScrollY = 0
-    private var simulateBlinkNearTurn = false
-    private var selectedRoundaboutExit = 2
+    private var welcomeDialogShownThisSession = false
+    private var alwaysLocationPromptShownThisSession = false
 
     // Top App Bar & Status
     private lateinit var statusChipContainer: LinearLayout
@@ -128,7 +121,7 @@ class MainActivity : Activity() {
     private lateinit var callValueText: TextView
     private lateinit var callStatusDot: View
 
-    // Navegação & Conteúdo Adaptativo (3 abas: Cockpit, Ações e Perfil)
+    // Navegação & Conteúdo Adaptativo (2 abas: Cockpit e Perfil)
     private lateinit var rootLayout: FrameLayout
     private lateinit var compactScrollView: ScrollView
     private lateinit var compactContentColumn: LinearLayout
@@ -138,7 +131,6 @@ class MainActivity : Activity() {
     private var bottomNavWrapper: LinearLayout? = null
 
     private lateinit var tabCockpitContent: LinearLayout
-    private lateinit var tabActionsContent: LinearLayout
     private lateinit var tabProfileContent: LinearLayout
 
     // Cockpit Views
@@ -147,6 +139,9 @@ class MainActivity : Activity() {
     private lateinit var cockpitMaintenanceNoticeTitle: TextView
     private lateinit var cockpitMaintenanceNoticeDetail: TextView
     private lateinit var cockpitMaintenanceNoticeChevron: ImageView
+    private lateinit var cockpitLocationWarningCard: LinearLayout
+    private lateinit var cockpitLocationWarningTitle: TextView
+    private lateinit var cockpitLocationWarningDetail: TextView
     private lateinit var pinnedBikeContainer: LinearLayout
     private lateinit var deviceContainer: LinearLayout
     private lateinit var scanDevicesButton: LinearLayout
@@ -179,9 +174,11 @@ class MainActivity : Activity() {
     private lateinit var profileNextServiceRemText: TextView
     private lateinit var profileNextServiceDateText: TextView
     private lateinit var profileNextServiceDaysText: TextView
-    private lateinit var profileGpsEnabledSwitch: Switch
-    private lateinit var profileGpsOnlyConnectedSwitch: Switch
+    private lateinit var profileGpsEnabledSwitch: M3SwitchView
+    private lateinit var profileGpsOnlyConnectedSwitch: M3SwitchView
     private lateinit var profileScheduleListContainer: LinearLayout
+    private lateinit var profileMaintenanceContainer: LinearLayout
+    private lateinit var maintenanceFeaturesSwitch: M3SwitchView
     private var lastMaintenanceSnapshot: MaintenanceSnapshot? = null
 
     private data class AlertModeRowViews(
@@ -192,24 +189,19 @@ class MainActivity : Activity() {
         val checkBadge: ImageView
     )
 
-    // Notificações & Testes (Ações)
+    // Notificações & Alertas
     private lateinit var selectedAppsSummaryText: TextView
-    private val alertModeRows = LinkedHashMap<PanelAlertMode, AlertModeRowViews>()
-    private lateinit var callerEditText: EditText
-    private lateinit var clearCallerButton: FrameLayout
-    private lateinit var alertEditText: EditText
-    private lateinit var clearAlertButton: FrameLayout
-    private lateinit var alertByteCounterText: TextView
+    private lateinit var bikeModelSummaryText: TextView
+    private lateinit var integrationsSectionHeader: TextView
+    private lateinit var integrationsCardContainer: LinearLayout
+    private lateinit var mapsRoadAlertsSwitch: M3SwitchView
 
     // Configurações recomendadas & Diagnóstico
-    private var pendingAliasAddress: String? = null
-    private var pendingAliasOriginalName: String? = null
-    private var pendingAliasValue: String? = null
-    private lateinit var autoStartSwitch: Switch
+    private lateinit var autoStartSwitch: M3SwitchView
     private lateinit var autoStartSubtitleText: TextView
-    private lateinit var clusterControlsSwitch: Switch
-    private lateinit var nativeSmsSwitch: Switch
-    private lateinit var autoSmsRejectSwitch: Switch
+    private lateinit var clusterControlsSwitch: M3SwitchView
+    private lateinit var nativeSmsSwitch: M3SwitchView
+    private lateinit var autoSmsRejectSwitch: M3SwitchView
     private lateinit var quickReplySmsSummaryText: TextView
     private lateinit var homeNavSummaryText: TextView
     private lateinit var preferredMediaSummaryText: TextView
@@ -221,6 +213,8 @@ class MainActivity : Activity() {
     private lateinit var recContactsIcon: ImageView
     private lateinit var recSmsAndControlsStatusText: TextView
     private lateinit var recSmsAndControlsIcon: ImageView
+    private lateinit var recLocationStatusText: TextView
+    private lateinit var recLocationIcon: ImageView
     private lateinit var diagListenerText: TextView
     private lateinit var diagMapsText: TextView
     private lateinit var diagMusicText: TextView
@@ -229,15 +223,6 @@ class MainActivity : Activity() {
     private lateinit var diagAlertText: TextView
     private lateinit var diagControlsText: TextView
     private lateinit var diagBleText: TextView
-
-    // Navegação / Manobras em Ações
-    private lateinit var blinkOffChip: LinearLayout
-    private lateinit var blinkOffLabel: TextView
-    private lateinit var blinkOnChip: LinearLayout
-    private lateinit var blinkOnLabel: TextView
-    private val roundaboutChips = mutableListOf<LinearLayout>()
-    private val roundaboutChipLabels = mutableListOf<TextView>()
-    private val maneuverTileControllers = mutableListOf<() -> Unit>()
 
     private val navTabLabels = mutableListOf<TextView>()
     private val navTabPills = mutableListOf<LinearLayout>()
@@ -256,16 +241,12 @@ class MainActivity : Activity() {
         preferences = app.preferences
 
         if (savedInstanceState != null) {
-            activeTabIndex = savedInstanceState.getInt(KEY_ACTIVE_TAB, 0).coerceIn(0, 2)
-            savedCallerName = savedInstanceState.getString(KEY_CALLER_NAME, "")
-            savedAlertMessage = savedInstanceState.getString(KEY_ALERT_MSG, "")
+            activeTabIndex = savedInstanceState.getInt(KEY_ACTIVE_TAB, 0).coerceIn(0, 1)
             savedScrollY = savedInstanceState.getInt(KEY_SCROLL_Y, 0)
-            simulateBlinkNearTurn = savedInstanceState.getBoolean(KEY_BLINK_SIM, false)
-            selectedRoundaboutExit = savedInstanceState.getInt(KEY_ROUNDABOUT_SEL, 2).coerceIn(1, 7)
         }
 
         val requestedTab = intent?.getIntExtra(MaintenanceManager.EXTRA_OPEN_TAB, -1) ?: -1
-        if (requestedTab in 0..2) {
+        if (requestedTab in 0..1) {
             activeTabIndex = requestedTab
         }
 
@@ -289,7 +270,7 @@ class MainActivity : Activity() {
         refreshMaintenanceUi(maintenanceManager.getSnapshot())
         refreshPinnedBikeUi()
         refreshSelectedAppsSummary()
-        refreshAlertModeSelectionUi()
+        refreshBikeModelUi()
         refreshDiagnosticsUi()
 
         if (savedScrollY > 0) {
@@ -313,6 +294,12 @@ class MainActivity : Activity() {
             }
             requestBlePermissions()
         }
+
+        rootLayout.post {
+            if (!showWelcomeNoticeDialogIfNeeded()) {
+                showAlwaysLocationPromptIfNeeded()
+            }
+        }
     }
 
     override fun onStop() {
@@ -324,7 +311,7 @@ class MainActivity : Activity() {
         super.onNewIntent(intent)
         setIntent(intent)
         val requestedTab = intent?.getIntExtra(MaintenanceManager.EXTRA_OPEN_TAB, -1) ?: -1
-        if (requestedTab in 0..2 && activeTabIndex != requestedTab) {
+        if (requestedTab in 0..1 && activeTabIndex != requestedTab) {
             switchTab(requestedTab)
         }
     }
@@ -351,58 +338,20 @@ class MainActivity : Activity() {
         refreshMaintenanceUi(maintenanceManager.getSnapshot())
         refreshPinnedBikeUi()
         refreshSelectedAppsSummary()
+        refreshBikeModelUi()
         refreshDiagnosticsUi()
         bleManager.pushCurrentStateToUi()
-    }
-
-    @Deprecated("Deprecated in Java")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQ_COMPANION_ALIAS) {
-            val addr = pendingAliasAddress
-            val orig = pendingAliasOriginalName ?: "Moto Bajaj"
-            val targetValue = pendingAliasValue ?: ""
-            pendingAliasAddress = null
-            pendingAliasOriginalName = null
-            pendingAliasValue = null
-
-            if (resultCode == RESULT_OK && addr != null) {
-                val res = bleManager.tryApplySystemBluetoothAlias(addr, targetValue)
-                when (res) {
-                    SystemAliasResult.APPLIED -> {
-                        val shown = preferences.getDisplayName(addr, orig)
-                        toast("Nome atualizado no app e no Bluetooth do celular: $shown")
-                    }
-                    SystemAliasResult.CLEARED -> {
-                        toast("Nome original restaurado no app e no Bluetooth ($orig)")
-                    }
-                    else -> {
-                        toast("Nome salvo no app (o sistema não permitiu alterar o Bluetooth)")
-                    }
-                }
-            } else if (addr != null) {
-                toast("Nome salvo apenas no aplicativo")
-            }
-        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putInt(KEY_ACTIVE_TAB, activeTabIndex)
-        if (::callerEditText.isInitialized) {
-            outState.putString(KEY_CALLER_NAME, callerEditText.text?.toString() ?: "")
-        }
-        if (::alertEditText.isInitialized) {
-            outState.putString(KEY_ALERT_MSG, alertEditText.text?.toString() ?: "")
-        }
         val scrollY = if (isWideLayout) (wideRightScrollView?.scrollY ?: 0) else compactScrollView.scrollY
         outState.putInt(KEY_SCROLL_Y, scrollY)
-        outState.putBoolean(KEY_BLINK_SIM, simulateBlinkNearTurn)
-        outState.putInt(KEY_ROUNDABOUT_SEL, selectedRoundaboutExit)
     }
 
     // =========================================================================
-    // 1. ARQUITETURA ADAPTATIVA (Compact vs Medium/Expanded) — 3 MENUS
+    // 1. ARQUITETURA ADAPTATIVA (Compact vs Medium/Expanded) — 2 MENUS
     // =========================================================================
     private fun buildUserInterface() {
         navTabLabels.clear()
@@ -410,10 +359,6 @@ class MainActivity : Activity() {
         navTabIcons.clear()
         navTabContainers.clear()
         signalBars.clear()
-        roundaboutChips.clear()
-        roundaboutChipLabels.clear()
-        maneuverTileControllers.clear()
-        alertModeRows.clear()
 
         rootLayout = FrameLayout(this).apply {
             setBackgroundColor(scheme.surface)
@@ -423,13 +368,9 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             visibility = if (activeTabIndex == 0) View.VISIBLE else View.GONE
         }
-        tabActionsContent = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            visibility = if (activeTabIndex == 1) View.VISIBLE else View.GONE
-        }
         tabProfileContent = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            visibility = if (activeTabIndex == 2) View.VISIBLE else View.GONE
+            visibility = if (activeTabIndex == 1) View.VISIBLE else View.GONE
         }
 
         if (isWideLayout) {
@@ -462,15 +403,13 @@ class MainActivity : Activity() {
 
         buildTopAppBar(compactContentColumn)
         buildVirtualClusterCard(compactContentColumn)
-        hudClusterCard.visibility = if (activeTabIndex == 2) View.GONE else View.VISIBLE
+        hudClusterCard.visibility = if (activeTabIndex == 1) View.GONE else View.VISIBLE
 
         buildTelemetryStrip(tabCockpitContent)
         buildCockpitTab(tabCockpitContent)
-        buildActionsTab(tabActionsContent)
         buildProfileTab(tabProfileContent)
 
         compactContentColumn.addView(tabCockpitContent)
-        compactContentColumn.addView(tabActionsContent)
         compactContentColumn.addView(tabProfileContent)
 
         buildDockedBottomNav(rootLayout)
@@ -485,7 +424,7 @@ class MainActivity : Activity() {
             )
         }
 
-        // 1. Navigation Rail (3 menus: Cockpit, Ações e Perfil)
+        // 1. Navigation Rail (2 menus: Cockpit e Perfil)
         val rail = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
@@ -494,8 +433,7 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(dp(88), LinearLayout.LayoutParams.MATCH_PARENT)
         }
         rail.addView(createNavItem("Cockpit", R.drawable.ic_nav_dashboard, 0, isRail = true))
-        rail.addView(createNavItem("Ações", R.drawable.ic_nav_settings, 1, isRail = true))
-        rail.addView(createNavItem("Perfil", R.drawable.ic_person, 2, isRail = true))
+        rail.addView(createNavItem("Perfil", R.drawable.ic_person, 1, isRail = true))
         wideNavRail = rail
         horizontalRoot.addView(rail)
 
@@ -539,11 +477,9 @@ class MainActivity : Activity() {
         }
 
         buildCockpitTab(tabCockpitContent)
-        buildActionsTab(tabActionsContent)
         buildProfileTab(tabProfileContent)
 
         rightMaxColumn.addView(tabCockpitContent)
-        rightMaxColumn.addView(tabActionsContent)
         rightMaxColumn.addView(tabProfileContent)
         rightWrapper.addView(rightMaxColumn)
         rightScroll.addView(rightWrapper)
@@ -742,7 +678,7 @@ class MainActivity : Activity() {
     }
 
     // =========================================================================
-    // 3. EXPRESSIVE HERO: PRÉVIA DO PAINEL (Reflete Maps/Testes)
+    // 3. EXPRESSIVE HERO: PRÉVIA DO PAINEL (Reflete Maps ao vivo)
     // =========================================================================
     private fun buildVirtualClusterCard(parent: LinearLayout) {
         hudClusterCard = LinearLayout(this).apply {
@@ -1081,7 +1017,7 @@ class MainActivity : Activity() {
             visibility = View.GONE
             isClickable = true
             isFocusable = true
-            setOnClickListener { switchTab(2) }
+            setOnClickListener { switchTab(1) }
         }
         applyTactileFeedback(cockpitMaintenanceNoticeCard)
 
@@ -1111,9 +1047,62 @@ class MainActivity : Activity() {
         noticeTextCol.addView(cockpitMaintenanceNoticeDetail)
         cockpitMaintenanceNoticeCard.addView(noticeTextCol)
 
-        cockpitMaintenanceNoticeChevron = M3Theme.makeTintedIcon(this, R.drawable.ic_arrow_right, 18, scheme.onWarningContainer)
+        cockpitMaintenanceNoticeChevron = M3Theme.makeTintedIcon(this, R.drawable.ic_chevron_right, 18, scheme.onWarningContainer)
         cockpitMaintenanceNoticeCard.addView(cockpitMaintenanceNoticeChevron)
         parent.addView(cockpitMaintenanceNoticeCard)
+
+        // Banner de aviso quando "Localização o tempo todo" não está ativa
+        cockpitLocationWarningCard = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(10), dp(12), dp(10))
+            background = M3Theme.interactiveSurface(
+                context = this@MainActivity,
+                bgColor = scheme.warningContainer,
+                radiusPx = dp(16).toFloat(),
+                rippleColor = scheme.rippleOnSurface,
+                focusStrokeColor = scheme.primary
+            )
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, dp(4), 0, dp(4)) }
+            visibility = View.GONE
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { requestAlwaysLocationPermission() }
+        }
+        applyTactileFeedback(cockpitLocationWarningCard)
+
+        val locationWarningIcon = M3Theme.makeTintedIcon(this, R.drawable.ic_location_pin, 18, scheme.onWarningContainer)
+        (locationWarningIcon.layoutParams as LinearLayout.LayoutParams).setMargins(0, 0, dp(10), 0)
+        cockpitLocationWarningCard.addView(locationWarningIcon)
+
+        val locationWarningTextCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f).apply {
+                setMargins(0, 0, dp(8), 0)
+            }
+        }
+        cockpitLocationWarningTitle = TextView(this).apply {
+            M3Theme.applyRole(this, M3TypeRole.TITLE_SMALL, scheme.onWarningContainer)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        locationWarningTextCol.addView(cockpitLocationWarningTitle)
+
+        cockpitLocationWarningDetail = TextView(this).apply {
+            M3Theme.applyType(this, 12f, bold = false, color = scheme.onWarningContainer)
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, dp(1), 0, 0)
+        }
+        locationWarningTextCol.addView(cockpitLocationWarningDetail)
+        cockpitLocationWarningCard.addView(locationWarningTextCol)
+
+        val locationWarningChevron = M3Theme.makeTintedIcon(this, R.drawable.ic_chevron_right, 18, scheme.onWarningContainer)
+        cockpitLocationWarningCard.addView(locationWarningChevron)
+        parent.addView(cockpitLocationWarningCard)
 
         addSectionHeader(parent, "Moto fixada")
         pinnedBikeContainer = LinearLayout(this).apply {
@@ -1243,15 +1232,101 @@ class MainActivity : Activity() {
             bgColor = scheme.errorContainer,
             contentColor = scheme.onErrorContainer,
             rippleColor = scheme.rippleOnSurface,
-            bottomMarginDp = 0
+            bottomMarginDp = 8
         ) {
             startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
         }
         mapsCard.addView(btnEnableListenerInCockpit)
+
+        mapsCard.addView(createHorizontalHairline())
+        val roadAlertsPair = createM3SwitchRow(
+            title = "Alertas de trânsito e polícia (Maps)",
+            subtitle = "Exibe polícia, radar, acidente e obras como breve chamada (4s) no painel",
+            iconRes = R.drawable.ic_warning,
+            checked = preferences.isMapsRoadAlertsEnabled(),
+            contentDesc = "Ativar alertas de trânsito, radar e polícia do Google Maps no painel"
+        ) { checked ->
+            preferences.setMapsRoadAlertsEnabled(checked)
+            toast(if (checked) "Alertas viários do Maps ativados" else "Alertas viários do Maps pausados")
+            refreshDiagnosticsUi()
+        }
+        mapsRoadAlertsSwitch = roadAlertsPair.second
+        mapsCard.addView(roadAlertsPair.first)
         parent.addView(mapsCard)
 
         // ---------------------------------------------------------------------
-        // NOTIFICAÇÕES DE APPS NO PAINEL (Aplicativos permitidos + Modo)
+        // MODELO DA MOTO (Select M3)
+        // ---------------------------------------------------------------------
+        addSectionHeader(parent, "Modelo da moto")
+        val bikeModelCard = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(68)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = M3Theme.interactiveSurface(
+                context = this@MainActivity,
+                bgColor = scheme.surfaceContainerLow,
+                radiusPx = dp(16).toFloat(),
+                rippleColor = scheme.rippleOnSurface,
+                focusStrokeColor = scheme.primary,
+                normalStrokeColor = scheme.outlineVariant,
+                normalStrokeWidthPx = dp(1)
+            )
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, 0, dp(8)) }
+            isClickable = true
+            isFocusable = true
+            contentDescription = "Selecionar modelo da moto Bajaj"
+            setOnClickListener { openBikeModelSelectorDialog() }
+        }
+        applyTactileFeedback(bikeModelCard)
+
+        val bikeBadge = FrameLayout(this).apply {
+            background = M3Theme.roundedSurface(scheme.primaryContainer, dp(12).toFloat())
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply {
+                setMargins(0, 0, dp(12), 0)
+            }
+        }
+        val bikeBadgeIcon = M3Theme.makeTintedIcon(this, R.drawable.ic_two_wheeler, 20, scheme.onPrimaryContainer)
+        bikeBadgeIcon.layoutParams = FrameLayout.LayoutParams(dp(20), dp(20)).apply { gravity = Gravity.CENTER }
+        bikeBadge.addView(bikeBadgeIcon)
+        bikeModelCard.addView(bikeBadge)
+
+        val bikeSelectCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f).apply {
+                setMargins(0, 0, dp(10), 0)
+            }
+        }
+        bikeSelectCol.addView(TextView(this).apply {
+            text = "Modelo selecionado"
+            M3Theme.applyRole(this, M3TypeRole.LABEL_MEDIUM, scheme.onSurfaceVariant)
+            maxLines = 1
+        })
+        bikeModelSummaryText = TextView(this).apply {
+            text = preferences.getBikeModel().displayName
+            M3Theme.applyType(this, 15f, bold = true, color = scheme.onSurface)
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, dp(2), 0, 0)
+        }
+        bikeSelectCol.addView(bikeModelSummaryText)
+        bikeModelCard.addView(bikeSelectCol)
+
+        val dropdownPill = FrameLayout(this).apply {
+            background = M3Theme.roundedSurface(scheme.surfaceContainerHigh, dp(16).toFloat())
+            layoutParams = LinearLayout.LayoutParams(dp(32), dp(32))
+        }
+        val dropdownIcon = M3Theme.makeTintedIcon(this, R.drawable.ic_expand_more, 20, scheme.onSurfaceVariant)
+        dropdownIcon.layoutParams = FrameLayout.LayoutParams(dp(20), dp(20)).apply { gravity = Gravity.CENTER }
+        dropdownPill.addView(dropdownIcon)
+        bikeModelCard.addView(dropdownPill)
+        parent.addView(bikeModelCard)
+
+        // ---------------------------------------------------------------------
+        // NOTIFICAÇÕES DE APPS NO PAINEL (Aplicativos permitidos)
         // ---------------------------------------------------------------------
         addSectionHeader(parent, "Notificações no painel")
 
@@ -1276,79 +1351,6 @@ class MainActivity : Activity() {
         val selectorTextCol = selectorRow.getChildAt(1) as LinearLayout
         selectedAppsSummaryText = selectorTextCol.getChildAt(1) as TextView
         appSelectorCard.addView(selectorRow)
-        appSelectorCard.addView(createHorizontalHairline())
-
-        val modeTitle = TextView(this).apply {
-            text = "Tipo de exibição no painel da moto"
-            M3Theme.applyRole(this, M3TypeRole.LABEL_MEDIUM, scheme.onSurfaceVariant)
-            setPadding(dp(16), dp(12), dp(16), dp(4))
-        }
-        appSelectorCard.addView(modeTitle)
-
-        PanelAlertMode.values().forEachIndexed { index, mode ->
-            if (index > 0) {
-                appSelectorCard.addView(createHorizontalHairline())
-            }
-            val modeRow = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                minimumHeight = dp(56)
-                setPadding(dp(16), dp(10), dp(16), dp(10))
-                background = M3Theme.interactiveSurface(
-                    context = this@MainActivity,
-                    bgColor = Color.TRANSPARENT,
-                    radiusPx = 0f,
-                    rippleColor = scheme.rippleOnSurface,
-                    focusStrokeColor = scheme.primary
-                )
-                isClickable = true
-                isFocusable = true
-                setOnClickListener {
-                    preferences.setPanelAlertMode(mode)
-                    refreshAlertModeSelectionUi()
-                    toast("Modo salvo: ${mode.shortLabel}")
-                }
-            }
-
-            val iconRes = when (mode) {
-                PanelAlertMode.BLINK_WAPP -> R.drawable.ic_chat_message
-                PanelAlertMode.BLINK_SMS -> R.drawable.ic_sms
-                PanelAlertMode.SOLID_ALERT -> R.drawable.ic_call_missed
-            }
-            val lead = M3Theme.makeTintedIcon(this, iconRes, 20, scheme.onSurfaceVariant)
-            (lead.layoutParams as LinearLayout.LayoutParams).setMargins(0, 0, dp(12), 0)
-            modeRow.addView(lead)
-
-            val textCol = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f).apply {
-                    setMargins(0, 0, dp(8), 0)
-                }
-            }
-            val labelTv = TextView(this).apply {
-                text = mode.label
-                M3Theme.applyType(this, 14f, bold = true, color = scheme.onSurface)
-                maxLines = 2
-                ellipsize = TextUtils.TruncateAt.END
-            }
-            textCol.addView(labelTv)
-
-            val descTv = TextView(this).apply {
-                text = mode.description
-                M3Theme.applyType(this, 12f, bold = false, color = scheme.onSurfaceVariant)
-                maxLines = 2
-                ellipsize = TextUtils.TruncateAt.END
-                setPadding(0, dp(2), 0, 0)
-            }
-            textCol.addView(descTv)
-            modeRow.addView(textCol)
-
-            val checkBadge = M3Theme.makeTintedIcon(this, R.drawable.ic_check, 20, scheme.onSecondaryContainer)
-            modeRow.addView(checkBadge)
-
-            alertModeRows[mode] = AlertModeRowViews(modeRow, lead, labelTv, descTv, checkBadge)
-            appSelectorCard.addView(modeRow)
-        }
         parent.addView(appSelectorCard)
 
         // ---------------------------------------------------------------------
@@ -1405,47 +1407,8 @@ class MainActivity : Activity() {
         autoTextCol.addView(autoStartSubtitleText)
         autoStartRow.addView(autoTextCol)
 
-        autoStartSwitch = Switch(this).apply {
+        autoStartSwitch = M3SwitchView(this, scheme).apply {
             isChecked = preferences.isAutoStartEnabled()
-            val trackChecked = android.graphics.drawable.GradientDrawable().apply {
-                shape = android.graphics.drawable.GradientDrawable.RECTANGLE
-                cornerRadius = dp(16).toFloat()
-                setColor(scheme.primary)
-                setSize(dp(52), dp(32))
-            }
-            val trackUnchecked = android.graphics.drawable.GradientDrawable().apply {
-                shape = android.graphics.drawable.GradientDrawable.RECTANGLE
-                cornerRadius = dp(16).toFloat()
-                setColor(scheme.surfaceContainerHighest)
-                setStroke(dp(2), scheme.outline)
-                setSize(dp(52), dp(32))
-            }
-            trackDrawable = android.graphics.drawable.StateListDrawable().apply {
-                addState(intArrayOf(android.R.attr.state_checked), trackChecked)
-                addState(intArrayOf(), trackUnchecked)
-            }
-            val thumbCheckedShape = android.graphics.drawable.GradientDrawable().apply {
-                shape = android.graphics.drawable.GradientDrawable.OVAL
-                setColor(scheme.onPrimary)
-                setSize(dp(24), dp(24))
-            }
-            val thumbUncheckedShape = android.graphics.drawable.GradientDrawable().apply {
-                shape = android.graphics.drawable.GradientDrawable.OVAL
-                setColor(scheme.outline)
-                setSize(dp(16), dp(16))
-            }
-            thumbDrawable = android.graphics.drawable.StateListDrawable().apply {
-                addState(
-                    intArrayOf(android.R.attr.state_checked),
-                    android.graphics.drawable.InsetDrawable(thumbCheckedShape, dp(4))
-                )
-                addState(
-                    intArrayOf(),
-                    android.graphics.drawable.InsetDrawable(thumbUncheckedShape, dp(8))
-                )
-            }
-            trackTintList = null
-            thumbTintList = null
             contentDescription = "Ativar execução contínua em segundo plano"
             setOnCheckedChangeListener { _, checked ->
                 preferences.setAutoStartEnabled(checked)
@@ -1523,6 +1486,22 @@ class MainActivity : Activity() {
         recommendedCard.addView(smsCtrlRow.first)
         recommendedCard.addView(createHorizontalHairline())
 
+        val locationRow = createRecommendedRow(
+            title = "Localização o tempo todo (GPS)",
+            iconRes = R.drawable.ic_location_pin,
+            iconTint = scheme.onSurfaceVariant
+        ) {
+            if (hasAlwaysLocationPermission()) {
+                toast("Localização o tempo todo já está ativa")
+            } else {
+                requestAlwaysLocationPermission()
+            }
+        }
+        recLocationStatusText = locationRow.second
+        recLocationIcon = locationRow.third
+        recommendedCard.addView(locationRow.first)
+        recommendedCard.addView(createHorizontalHairline())
+
         recommendedCard.addView(createListActionRow(
             title = "Configurações do app no sistema",
             subtitle = "Em alguns celulares, defina Bateria como Irrestrito",
@@ -1534,9 +1513,9 @@ class MainActivity : Activity() {
         parent.addView(recommendedCard)
 
         // ---------------------------------------------------------------------
-        // CONTROLES DO GUIDÃO, MÍDIA E SMS
+        // CONTROLES DO GUIDÃO, MÍDIA E SMS (Somente modelos compatíveis)
         // ---------------------------------------------------------------------
-        addSectionHeader(parent, "Controles e integrações")
+        integrationsSectionHeader = addSectionHeader(parent, "Controles e integrações")
         val integrationsCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = M3Theme.roundedSurface(scheme.surfaceContainerLow, dp(16).toFloat())
@@ -1546,6 +1525,7 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { setMargins(0, 0, 0, dp(8)) }
         }
+        integrationsCardContainer = integrationsCard
 
         val controlsPair = createM3SwitchRow(
             title = "Comandos do guidão",
@@ -1657,6 +1637,8 @@ class MainActivity : Activity() {
         integrationsCard.addView(mediaPkgRow)
 
         parent.addView(integrationsCard)
+
+        buildDonationSection(parent)
     }
 
     private fun refreshPinnedBikeUi() {
@@ -1791,7 +1773,7 @@ class MainActivity : Activity() {
         val btnRow = createTwoColRow(bottomMarginDp = 0)
         val connectBtn = createM3Button(
             btnText = if (isConnectedToPinned || isConnectingPinned) "Desconectar" else "Conectar agora",
-            iconRes = if (isConnectedToPinned || isConnectingPinned) R.drawable.ic_call_end else R.drawable.ic_bluetooth,
+            iconRes = if (isConnectedToPinned || isConnectingPinned) R.drawable.ic_bluetooth_disabled else R.drawable.ic_bluetooth,
             bgColor = if (isConnectedToPinned || isConnectingPinned) scheme.secondaryContainer else scheme.primary,
             contentColor = if (isConnectedToPinned || isConnectingPinned) scheme.onSecondaryContainer else scheme.onPrimary,
             rippleColor = if (isConnectedToPinned || isConnectingPinned) scheme.rippleOnSurface else scheme.rippleOnPrimary,
@@ -2060,597 +2042,6 @@ class MainActivity : Activity() {
         return row
     }
 
-    // =========================================================================
-    // 6. ABA 2: AÇÕES (Notificações, Seletor de Apps, Testes de Manobra, Chamada)
-    // =========================================================================
-    private data class ManeuverSpec(
-        val title: String,
-        val solidCode: Byte,
-        val iconRes: Int,
-        val solidDistMeters: Int,
-        val streetSample: String,
-        val etdSampleMeters: Int,
-        val supportsBlink: Boolean = true,
-        val usesRoundaboutExit: Boolean = false,
-        val isAlertAccent: Boolean = false,
-        val hardwareNote: String? = null
-    )
-
-    private fun buildActionsTab(parent: LinearLayout) {
-        // ---------------------------------------------------------------------
-        // SEÇÃO A: TESTAR ALERTAS NO PAINEL
-        // ---------------------------------------------------------------------
-        addSectionHeader(parent, "Testar alertas no painel")
-
-        // Compositor de teste de alerta
-        val alertComposerCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(16))
-            background = M3Theme.roundedSurface(scheme.surfaceContainerLow, dp(16).toFloat())
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, dp(8)) }
-        }
-
-        val alertHeaderRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, dp(6))
-        }
-        val alertLabel = TextView(this).apply {
-            text = "Testar alerta no painel"
-            M3Theme.applyType(this, 12f, bold = true, color = scheme.onSurfaceVariant)
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f)
-        }
-        alertHeaderRow.addView(alertLabel)
-
-        alertByteCounterText = TextView(this).apply {
-            M3Theme.applyType(this, 12f, bold = true, color = scheme.onSurfaceVariant)
-            fontFeatureSettings = "tnum"
-        }
-        alertHeaderRow.addView(alertByteCounterText)
-        alertComposerCard.addView(alertHeaderRow)
-
-        val alertFieldRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(52)
-            background = M3Theme.textFieldSurface(this@MainActivity, scheme, dp(12).toFloat())
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, dp(12)) }
-        }
-
-        alertEditText = EditText(this).apply {
-            setText(savedAlertMessage)
-            setTextColor(scheme.onSurface)
-            setHintTextColor(scheme.onSurfaceVariant)
-            hint = "Remetente ou mensagem (até 32 letras)"
-            M3Theme.applyType(this, 15f, bold = false, color = scheme.onSurface)
-            background = null
-            setPadding(dp(14), dp(10), dp(4), dp(10))
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f)
-            maxLines = 1
-            isSingleLine = true
-            imeOptions = EditorInfo.IME_ACTION_DONE
-            contentDescription = "Mensagem para testar alerta no painel"
-        }
-        alertFieldRow.addView(alertEditText)
-
-        clearAlertButton = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
-            background = M3Theme.interactiveSurface(
-                context = this@MainActivity,
-                bgColor = Color.TRANSPARENT,
-                radiusPx = dp(24).toFloat(),
-                rippleColor = scheme.rippleOnSurface,
-                focusStrokeColor = scheme.primary
-            )
-            isClickable = true
-            isFocusable = true
-            contentDescription = "Limpar texto do alerta"
-            visibility = if (savedAlertMessage.isNotEmpty()) View.VISIBLE else View.GONE
-            setOnClickListener {
-                alertEditText.setText("")
-                alertEditText.requestFocus()
-            }
-        }
-        val clearAlertIcon = M3Theme.makeTintedIcon(this, R.drawable.ic_call_end, 18, scheme.onSurfaceVariant)
-        clearAlertIcon.layoutParams = FrameLayout.LayoutParams(dp(18), dp(18)).apply { gravity = Gravity.CENTER }
-        clearAlertButton.addView(clearAlertIcon)
-        alertFieldRow.addView(clearAlertButton)
-
-        val updateAlertCounter = { raw: String ->
-            val bytes = BajajProtocol.utf8ByteLength(raw.trim())
-            alertByteCounterText.text = "$bytes/${BajajProtocol.MAX_ALERT_BYTES}"
-            val counterColor = when {
-                bytes > BajajProtocol.MAX_ALERT_BYTES -> scheme.error
-                bytes >= 28 -> scheme.warning
-                else -> scheme.onSurfaceVariant
-            }
-            alertByteCounterText.setTextColor(counterColor)
-        }
-        updateAlertCounter(savedAlertMessage)
-
-        alertEditText.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                val txt = s?.toString() ?: ""
-                clearAlertButton.visibility = if (txt.isEmpty()) View.GONE else View.VISIBLE
-                updateAlertCounter(txt)
-            }
-            override fun afterTextChanged(s: Editable?) {}
-        })
-
-        alertEditText.setOnFocusChangeListener { _, hasFocus ->
-            alertFieldRow.isSelected = hasFocus
-        }
-        alertComposerCard.addView(alertFieldRow)
-
-        val btnSendSelectedMode = createM3Button(
-            btnText = "Enviar alerta de teste",
-            iconRes = R.drawable.ic_notifications,
-            bgColor = scheme.primary,
-            contentColor = scheme.onPrimary,
-            rippleColor = scheme.rippleOnPrimary,
-            bottomMarginDp = 8
-        ) {
-            val msg = alertEditText.text.toString().trim().ifEmpty { "Teste RideNav Link" }
-            bleManager.sendConfiguredAppAlert("Teste", msg, "")
-            toast("Alerta de teste enviado para o painel")
-        }
-        alertComposerCard.addView(btnSendSelectedMode)
-
-        val alertBtnRow = createTwoColRow(bottomMarginDp = 0)
-        val btnSendBlink = createM3Button(
-            btnText = "Alerta piscante",
-            iconRes = R.drawable.ic_chat_message,
-            bgColor = scheme.secondaryContainer,
-            contentColor = scheme.onSecondaryContainer,
-            rippleColor = scheme.rippleOnSurface,
-            bottomMarginDp = 0
-        ) {
-            val msg = alertEditText.text.toString().trim().ifEmpty { "Chegando em 5 min" }
-            bleManager.sendAlertNotification(BajajProtocol.ALERT_WHATSAPP, msg)
-            toast("Alerta piscante enviado para o painel")
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1.0f).apply {
-                setMargins(0, 0, dp(4), 0)
-            }
-        }
-        val btnSendSolid = createM3Button(
-            btnText = "Alerta fixo",
-            iconRes = R.drawable.ic_sms,
-            bgColor = scheme.secondaryContainer,
-            contentColor = scheme.onSecondaryContainer,
-            rippleColor = scheme.rippleOnSurface,
-            bottomMarginDp = 0
-        ) {
-            val msg = alertEditText.text.toString().trim().ifEmpty { "Alerta fixo" }
-            bleManager.sendMissedCall(msg, "Painel")
-            toast("Alerta fixo enviado para o painel")
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1.0f).apply {
-                setMargins(dp(4), 0, 0, 0)
-            }
-        }
-        alertBtnRow.addView(btnSendBlink)
-        alertBtnRow.addView(btnSendSolid)
-        alertComposerCard.addView(alertBtnRow)
-
-        val btnClearAlerts = createM3Button(
-            btnText = "Limpar alertas no painel",
-            iconRes = R.drawable.ic_call_end,
-            bgColor = Color.TRANSPARENT,
-            contentColor = scheme.onSurface,
-            rippleColor = scheme.rippleOnSurface,
-            strokeColor = scheme.outline,
-            bottomMarginDp = 0
-        ) {
-            bleManager.clearPanelAlerts()
-            toast("Comando para limpar alertas enviado")
-        }.apply {
-            (layoutParams as LinearLayout.LayoutParams).setMargins(0, dp(8), 0, 0)
-        }
-        alertComposerCard.addView(btnClearAlerts)
-        parent.addView(alertComposerCard)
-
-        // ---------------------------------------------------------------------
-        // SEÇÃO B: TESTES DE NAVEGAÇÃO & MANOBRAS (Movido da antiga aba Navegação)
-        // ---------------------------------------------------------------------
-        addSectionHeader(parent, "Testes de navegação e manobras")
-
-        val navInfoRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.TOP
-            setPadding(dp(4), dp(2), dp(4), dp(10))
-        }
-        val navInfoIcon = M3Theme.makeTintedIcon(this, R.drawable.ic_map, 18, scheme.onSurfaceVariant)
-        (navInfoIcon.layoutParams as LinearLayout.LayoutParams).setMargins(0, dp(2), dp(10), 0)
-        navInfoRow.addView(navInfoIcon)
-
-        val navInfoText = TextView(this).apply {
-            text = "Toque em qualquer manobra para testar no painel da moto. Perto da curva (menos de 100 m), a seta pisca para chamar atenção. Algumas motos não exibem ícones de balsa ou trem no visor."
-            M3Theme.applyType(this, 13f, bold = false, color = scheme.onSurfaceVariant)
-            setLineSpacing(0f, 1.25f)
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f)
-        }
-        navInfoRow.addView(navInfoText)
-        parent.addView(navInfoRow)
-
-        val modeRow = createTwoColRow(bottomMarginDp = 8)
-        val offPair = createSegmentedChoiceChip("Fixa (>= 100 m)", isLeft = true) {
-            if (simulateBlinkNearTurn) {
-                simulateBlinkNearTurn = false
-                refreshNavigationModeUi()
-            }
-        }
-        blinkOffChip = offPair.first
-        blinkOffLabel = offPair.second
-
-        val onPair = createSegmentedChoiceChip("Aproximação (< 100 m)", isLeft = false) {
-            if (!simulateBlinkNearTurn) {
-                simulateBlinkNearTurn = true
-                refreshNavigationModeUi()
-            }
-        }
-        blinkOnChip = onPair.first
-        blinkOnLabel = onPair.second
-        modeRow.addView(blinkOffChip)
-        modeRow.addView(blinkOnChip)
-        parent.addView(modeRow)
-
-        addSectionHeader(parent, "Saída na rotatória (1ª a 7ª)")
-        val exitScroll = HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, dp(4)) }
-        }
-        val exitRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
-        for (exitNum in 1..7) {
-            val chipLabel = TextView(this).apply {
-                text = "${exitNum}ª"
-                M3Theme.applyRole(this, M3TypeRole.LABEL_LARGE, scheme.onSurface)
-                gravity = Gravity.CENTER
-                includeFontPadding = false
-                maxLines = 2
-            }
-            val chip = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER
-                minimumWidth = dp(48)
-                minimumHeight = dp(48)
-                setPadding(dp(12), dp(8), dp(12), dp(8))
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    if (exitNum < 7) setMargins(0, 0, dp(8), 0)
-                }
-                isClickable = true
-                isFocusable = true
-                contentDescription = "Saída ${exitNum} na rotatória"
-                setOnClickListener {
-                    selectedRoundaboutExit = exitNum
-                    refreshRoundaboutExitUi()
-                    refreshManeuverTilesUi()
-                    toast("Rotatória ajustada para ${exitNum}ª saída")
-                }
-            }
-            chip.addView(chipLabel)
-            roundaboutChips.add(chip)
-            roundaboutChipLabels.add(chipLabel)
-            exitRow.addView(chip)
-        }
-        exitScroll.addView(exitRow)
-        parent.addView(exitScroll)
-
-        addSectionHeader(parent, "Manobras direcionais")
-        val specs = listOf(
-            ManeuverSpec("Frente", BajajProtocol.ARROW_STRAIGHT_SOLID, R.drawable.ic_arrow_straight, 850, "Av. das Nações", 3400),
-            ManeuverSpec("Convergência", BajajProtocol.ARROW_MERGE, R.drawable.ic_arrow_merge, 200, "Convergência na via", 2800, supportsBlink = false),
-            ManeuverSpec("Esquerda", BajajProtocol.ARROW_LEFT_SOLID, R.drawable.ic_arrow_left, 300, "Vire à esquerda", 2400),
-            ManeuverSpec("Direita", BajajProtocol.ARROW_RIGHT_SOLID, R.drawable.ic_arrow_right, 300, "Vire à direita", 2400),
-            ManeuverSpec("Leve esquerda", BajajProtocol.ARROW_SLIGHT_LEFT_SOLID, R.drawable.ic_arrow_slight_left, 150, "Mantenha leve à esquerda", 1900),
-            ManeuverSpec("Leve direita", BajajProtocol.ARROW_SLIGHT_RIGHT_SOLID, R.drawable.ic_arrow_slight_right, 150, "Mantenha leve à direita", 1900),
-            ManeuverSpec("Acentuada esq.", BajajProtocol.ARROW_SHARP_LEFT_SOLID, R.drawable.ic_arrow_sharp_left, 180, "Curva acentuada à esquerda", 1700),
-            ManeuverSpec("Acentuada dir.", BajajProtocol.ARROW_SHARP_RIGHT_SOLID, R.drawable.ic_arrow_sharp_right, 180, "Curva acentuada à direita", 1700),
-            ManeuverSpec("Manter esq.", BajajProtocol.ARROW_KEEP_LEFT_SOLID, R.drawable.ic_arrow_slight_left, 250, "Mantenha-se à esquerda", 1500),
-            ManeuverSpec("Manter dir.", BajajProtocol.ARROW_KEEP_RIGHT_SOLID, R.drawable.ic_arrow_slight_right, 250, "Mantenha-se à direita", 1500),
-            ManeuverSpec("Bifurcação esq.", BajajProtocol.ARROW_FORK_LEFT_SOLID, R.drawable.ic_arrow_fork_left, 220, "Bifurcação à esquerda", 1300),
-            ManeuverSpec("Bifurcação dir.", BajajProtocol.ARROW_FORK_RIGHT_SOLID, R.drawable.ic_arrow_fork_right, 220, "Bifurcação à direita", 1300),
-            ManeuverSpec("Alça esquerda", BajajProtocol.ARROW_RAMP_LEFT_SOLID, R.drawable.ic_arrow_ramp_left, 250, "Alça de acesso à esquerda", 1100),
-            ManeuverSpec("Alça direita", BajajProtocol.ARROW_RAMP_RIGHT_SOLID, R.drawable.ic_arrow_ramp_right, 250, "Saída à direita", 1100),
-            ManeuverSpec("Retorno esq.", BajajProtocol.ARROW_UTURN_LEFT_SOLID, R.drawable.ic_arrow_uturn, 200, "Retorno à esquerda", 950, isAlertAccent = true),
-            ManeuverSpec("Retorno dir.", BajajProtocol.ARROW_UTURN_RIGHT_SOLID, R.drawable.ic_arrow_uturn_right, 200, "Retorno à direita", 950, isAlertAccent = true),
-            ManeuverSpec("Rotatória dir.", BajajProtocol.ARROW_ROUNDABOUT_RIGHT_SOLID, R.drawable.ic_arrow_roundabout, 150, "Rotatória à direita", 800, usesRoundaboutExit = true),
-            ManeuverSpec("Rotatória esq.", BajajProtocol.ARROW_ROUNDABOUT_LEFT_SOLID, R.drawable.ic_arrow_roundabout_left, 150, "Rotatória à esquerda", 800, usesRoundaboutExit = true),
-            ManeuverSpec("Balsa", BajajProtocol.ARROW_FERRY_SOLID, R.drawable.ic_ferry, 400, "Travessia de balsa", 1200, hardwareNote = "Sem ícone no painel"),
-            ManeuverSpec("Balsa / Trem", BajajProtocol.ARROW_FERRY_TRAIN_SOLID, R.drawable.ic_train, 400, "Embarque ferroviário", 1200, supportsBlink = false, hardwareNote = "Sem ícone no painel"),
-            ManeuverSpec("Contramão", BajajProtocol.ARROW_WRONG_WAY, R.drawable.ic_wrong_way, 120, "Recalculando rota", 1200, supportsBlink = false, isAlertAccent = true),
-            ManeuverSpec("Destino", BajajProtocol.ARROW_DESTINATION_SOLID, R.drawable.ic_flag_destination, 200, "Chegada ao destino", 200)
-        )
-
-        var idx = 0
-        while (idx < specs.size) {
-            val row = createTwoColRow()
-            row.addView(createDynamicManeuverTile(specs[idx], isLeft = true))
-            if (idx + 1 < specs.size) {
-                row.addView(createDynamicManeuverTile(specs[idx + 1], isLeft = false))
-            } else {
-                row.addView(View(this).apply {
-                    layoutParams = LinearLayout.LayoutParams(0, 0, 1.0f).apply {
-                        setMargins(dp(4), 0, 0, 0)
-                    }
-                })
-            }
-            parent.addView(row)
-            idx += 2
-        }
-
-        refreshNavigationModeUi()
-        refreshRoundaboutExitUi()
-
-        val navEndRow = createTwoColRow(bottomMarginDp = 8)
-        val btnDest = createM3Button(
-            btnText = "Chegada (30m)",
-            iconRes = R.drawable.ic_flag_destination,
-            bgColor = scheme.secondaryContainer,
-            contentColor = scheme.onSecondaryContainer,
-            rippleColor = scheme.rippleOnSurface,
-            bottomMarginDp = 0
-        ) {
-            bleManager.sendNavigation(
-                distanceMeters = 30,
-                maneuverCode = BajajProtocol.ARROW_DESTINATION_BLINK,
-                text = "Destino atingido",
-                totalDistanceMeters = 30,
-                sourceLabel = "Teste"
-            )
-            toast("Chegada ao destino enviada")
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1.0f).apply {
-                setMargins(0, 0, dp(4), 0)
-            }
-        }
-        val btnStopNav = createM3Button(
-            btnText = "Encerrar rota",
-            iconRes = R.drawable.ic_call_end,
-            bgColor = Color.TRANSPARENT,
-            contentColor = scheme.error,
-            rippleColor = scheme.rippleOnSurface,
-            strokeColor = scheme.outline,
-            bottomMarginDp = 0
-        ) {
-            bleManager.stopNavigation()
-            toast("Navegação encerrada")
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1.0f).apply {
-                setMargins(dp(4), 0, 0, 0)
-            }
-        }
-        navEndRow.addView(btnDest)
-        navEndRow.addView(btnStopNav)
-        parent.addView(navEndRow)
-
-        // ---------------------------------------------------------------------
-        // SEÇÃO C: SIMULADOR DE CHAMADA & TELEMETRIA
-        // ---------------------------------------------------------------------
-        addSectionHeader(parent, "Simulador de chamada e telemetria")
-
-        val callCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(16))
-            background = M3Theme.roundedSurface(scheme.surfaceContainerLow, dp(16).toFloat())
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, dp(8)) }
-        }
-
-        val callLabel = TextView(this).apply {
-            text = "Nome ou número no painel"
-            M3Theme.applyType(this, 12f, bold = true, color = scheme.onSurfaceVariant)
-            setPadding(0, 0, 0, dp(6))
-        }
-        callCard.addView(callLabel)
-
-        val fieldRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(52)
-            background = M3Theme.textFieldSurface(this@MainActivity, scheme, dp(12).toFloat())
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, dp(12)) }
-        }
-
-        callerEditText = EditText(this).apply {
-            setText(savedCallerName)
-            setTextColor(scheme.onSurface)
-            setHintTextColor(scheme.onSurfaceVariant)
-            hint = "Digite o nome do contato"
-            M3Theme.applyType(this, 16f, bold = false, color = scheme.onSurface)
-            background = null
-            setPadding(dp(14), dp(10), dp(4), dp(10))
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f)
-            maxLines = 1
-            isSingleLine = true
-            imeOptions = EditorInfo.IME_ACTION_DONE
-            contentDescription = "Nome ou número do contato para simular chamada"
-        }
-        fieldRow.addView(callerEditText)
-
-        clearCallerButton = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
-            background = M3Theme.interactiveSurface(
-                context = this@MainActivity,
-                bgColor = Color.TRANSPARENT,
-                radiusPx = dp(24).toFloat(),
-                rippleColor = scheme.rippleOnSurface,
-                focusStrokeColor = scheme.primary
-            )
-            isClickable = true
-            isFocusable = true
-            contentDescription = "Limpar nome do contato"
-            visibility = if (savedCallerName.isNotEmpty()) View.VISIBLE else View.GONE
-            setOnClickListener {
-                callerEditText.setText("")
-                callerEditText.requestFocus()
-            }
-        }
-        val clearIcon = M3Theme.makeTintedIcon(this, R.drawable.ic_call_end, 18, scheme.onSurfaceVariant)
-        clearIcon.layoutParams = FrameLayout.LayoutParams(dp(18), dp(18)).apply { gravity = Gravity.CENTER }
-        clearCallerButton.addView(clearIcon)
-        fieldRow.addView(clearCallerButton)
-
-        callerEditText.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                clearCallerButton.visibility = if (s.isNullOrEmpty()) View.GONE else View.VISIBLE
-            }
-            override fun afterTextChanged(s: Editable?) {}
-        })
-        callerEditText.setOnFocusChangeListener { _, hasFocus ->
-            fieldRow.isSelected = hasFocus
-        }
-        callCard.addView(fieldRow)
-
-        val callBtnRow = createTwoColRow(bottomMarginDp = 10)
-        val btnRing = createM3Button(
-            btnText = "Chamar",
-            iconRes = R.drawable.ic_phone_call,
-            bgColor = scheme.primary,
-            contentColor = scheme.onPrimary,
-            rippleColor = scheme.rippleOnPrimary,
-            bottomMarginDp = 0
-        ) {
-            val name = callerEditText.text.toString().trim().ifEmpty { "Chamada teste" }
-            bleManager.sendPhoneStatus(callState = BajajProtocol.CALL_INCOMING, caller = name)
-            toast("Chamando: $name")
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1.0f).apply {
-                setMargins(0, 0, dp(4), 0)
-            }
-        }
-        val btnHangup = createM3Button(
-            btnText = "Desligar",
-            iconRes = R.drawable.ic_call_end,
-            bgColor = scheme.secondaryContainer,
-            contentColor = scheme.onSecondaryContainer,
-            rippleColor = scheme.rippleOnSurface,
-            bottomMarginDp = 0
-        ) {
-            bleManager.sendPhoneStatus(callState = BajajProtocol.CALL_NO_CALL, caller = "")
-            toast("Chamada encerrada")
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1.0f).apply {
-                setMargins(dp(4), 0, 0, 0)
-            }
-        }
-        callBtnRow.addView(btnRing)
-        callBtnRow.addView(btnHangup)
-        callCard.addView(callBtnRow)
-
-        val utilRow = createTwoColRow(bottomMarginDp = 0)
-        val btnMissed = createM3Button(
-            btnText = "Perdida",
-            iconRes = R.drawable.ic_call_missed,
-            bgColor = Color.TRANSPARENT,
-            contentColor = scheme.error,
-            rippleColor = scheme.rippleOnSurface,
-            strokeColor = scheme.outline,
-            bottomMarginDp = 0
-        ) {
-            val name = callerEditText.text.toString().trim().ifEmpty { "Chamada teste" }
-            bleManager.sendMissedCall(name, "0000000000")
-            toast("Chamada perdida enviada")
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1.0f).apply {
-                setMargins(0, 0, dp(4), 0)
-            }
-        }
-        val btnSync = createM3Button(
-            btnText = "Sync status",
-            iconRes = R.drawable.ic_sync,
-            bgColor = scheme.secondaryContainer,
-            contentColor = scheme.onSecondaryContainer,
-            rippleColor = scheme.rippleOnSurface,
-            bottomMarginDp = 0
-        ) {
-            bleManager.sendPhoneStatus()
-            toast("Telemetria sincronizada")
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1.0f).apply {
-                setMargins(dp(4), 0, 0, 0)
-            }
-        }
-        utilRow.addView(btnMissed)
-        utilRow.addView(btnSync)
-        callCard.addView(utilRow)
-        parent.addView(callCard)
-
-        // ---------------------------------------------------------------------
-        // SEÇÃO D: DIAGNÓSTICO AO VIVO
-        // ---------------------------------------------------------------------
-        addSectionHeader(parent, "Diagnóstico ao vivo")
-        val diagBox = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(14))
-            background = M3Theme.roundedSurface(scheme.surfaceContainerLow, dp(16).toFloat())
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-        }
-        diagListenerText = TextView(this).apply {
-            M3Theme.applyType(this, 12f, bold = false, color = scheme.onSurfaceVariant)
-            setPadding(0, 0, 0, dp(4))
-        }
-        diagMapsText = TextView(this).apply {
-            M3Theme.applyType(this, 12f, bold = false, color = scheme.onSurfaceVariant)
-            setPadding(0, 0, 0, dp(4))
-        }
-        diagMusicText = TextView(this).apply {
-            M3Theme.applyType(this, 12f, bold = false, color = scheme.onSurfaceVariant)
-            setPadding(0, 0, 0, dp(4))
-        }
-        diagHeadsetVolText = TextView(this).apply {
-            M3Theme.applyType(this, 12f, bold = false, color = scheme.onSurfaceVariant)
-            setPadding(0, 0, 0, dp(4))
-        }
-        diagCallText = TextView(this).apply {
-            M3Theme.applyType(this, 12f, bold = false, color = scheme.onSurfaceVariant)
-            setPadding(0, 0, 0, dp(4))
-        }
-        diagAlertText = TextView(this).apply {
-            M3Theme.applyType(this, 12f, bold = false, color = scheme.onSurfaceVariant)
-            setPadding(0, 0, 0, dp(4))
-        }
-        diagControlsText = TextView(this).apply {
-            M3Theme.applyType(this, 12f, bold = false, color = scheme.onSurfaceVariant)
-            setPadding(0, 0, 0, dp(4))
-        }
-        diagBleText = TextView(this).apply {
-            M3Theme.applyType(this, 12f, bold = false, color = scheme.onSurfaceVariant)
-        }
-        diagBox.addView(diagListenerText)
-        diagBox.addView(diagMapsText)
-        diagBox.addView(diagMusicText)
-        diagBox.addView(diagHeadsetVolText)
-        diagBox.addView(diagCallText)
-        diagBox.addView(diagAlertText)
-        diagBox.addView(diagControlsText)
-        diagBox.addView(diagBleText)
-        parent.addView(diagBox)
-    }
 
     private fun createM3SwitchRow(
         title: String,
@@ -2659,7 +2050,7 @@ class MainActivity : Activity() {
         checked: Boolean,
         contentDesc: String,
         onCheckedChanged: (Boolean) -> Unit
-    ): Pair<LinearLayout, Switch> {
+    ): Pair<LinearLayout, M3SwitchView> {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -2700,47 +2091,8 @@ class MainActivity : Activity() {
         })
         row.addView(textCol)
 
-        val sw = Switch(this).apply {
+        val sw = M3SwitchView(this, scheme).apply {
             isChecked = checked
-            val trackChecked = android.graphics.drawable.GradientDrawable().apply {
-                shape = android.graphics.drawable.GradientDrawable.RECTANGLE
-                cornerRadius = dp(16).toFloat()
-                setColor(scheme.primary)
-                setSize(dp(52), dp(32))
-            }
-            val trackUnchecked = android.graphics.drawable.GradientDrawable().apply {
-                shape = android.graphics.drawable.GradientDrawable.RECTANGLE
-                cornerRadius = dp(16).toFloat()
-                setColor(scheme.surfaceContainerHighest)
-                setStroke(dp(2), scheme.outline)
-                setSize(dp(52), dp(32))
-            }
-            trackDrawable = android.graphics.drawable.StateListDrawable().apply {
-                addState(intArrayOf(android.R.attr.state_checked), trackChecked)
-                addState(intArrayOf(), trackUnchecked)
-            }
-            val thumbCheckedShape = android.graphics.drawable.GradientDrawable().apply {
-                shape = android.graphics.drawable.GradientDrawable.OVAL
-                setColor(scheme.onPrimary)
-                setSize(dp(24), dp(24))
-            }
-            val thumbUncheckedShape = android.graphics.drawable.GradientDrawable().apply {
-                shape = android.graphics.drawable.GradientDrawable.OVAL
-                setColor(scheme.outline)
-                setSize(dp(16), dp(16))
-            }
-            thumbDrawable = android.graphics.drawable.StateListDrawable().apply {
-                addState(
-                    intArrayOf(android.R.attr.state_checked),
-                    android.graphics.drawable.InsetDrawable(thumbCheckedShape, dp(4))
-                )
-                addState(
-                    intArrayOf(),
-                    android.graphics.drawable.InsetDrawable(thumbUncheckedShape, dp(8))
-                )
-            }
-            trackTintList = null
-            thumbTintList = null
             contentDescription = contentDesc
             setOnCheckedChangeListener { _, isNowChecked ->
                 onCheckedChanged(isNowChecked)
@@ -2951,7 +2303,7 @@ class MainActivity : Activity() {
         textCol.addView(statusTv)
         row.addView(textCol)
 
-        val trailingIcon = M3Theme.makeTintedIcon(this, R.drawable.ic_arrow_right, 18, scheme.onSurfaceVariant)
+        val trailingIcon = M3Theme.makeTintedIcon(this, R.drawable.ic_chevron_right, 18, scheme.onSurfaceVariant)
         row.addView(trailingIcon)
         return Triple(row, statusTv, trailingIcon)
     }
@@ -3012,7 +2364,19 @@ class MainActivity : Activity() {
             card.addView(subtitleTv)
         }
 
-        val contentWrapper = FrameLayout(this).apply {
+        val maxContentHeight = (resources.displayMetrics.heightPixels * 0.58f).toInt()
+        val contentWrapper = object : FrameLayout(this) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val mode = View.MeasureSpec.getMode(heightMeasureSpec)
+                val size = View.MeasureSpec.getSize(heightMeasureSpec)
+                val cappedSpec = if (mode == View.MeasureSpec.UNSPECIFIED || size > maxContentHeight) {
+                    View.MeasureSpec.makeMeasureSpec(maxContentHeight, View.MeasureSpec.AT_MOST)
+                } else {
+                    heightMeasureSpec
+                }
+                super.onMeasure(widthMeasureSpec, cappedSpec)
+            }
+        }.apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -3170,7 +2534,7 @@ class MainActivity : Activity() {
                 edit.requestFocus()
             }
         }
-        val clearIcon = M3Theme.makeTintedIcon(this, R.drawable.ic_call_end, 18, scheme.onSurfaceVariant)
+        val clearIcon = M3Theme.makeTintedIcon(this, R.drawable.ic_close, 18, scheme.onSurfaceVariant)
         clearIcon.layoutParams = FrameLayout.LayoutParams(dp(18), dp(18)).apply { gravity = Gravity.CENTER }
         clearBtn.addView(clearIcon)
         fieldRow.addView(clearBtn)
@@ -3192,7 +2556,7 @@ class MainActivity : Activity() {
 
         val handle = createM3Dialog(
             title = "Alterar nome da moto",
-            subtitle = "Atualiza o nome no aplicativo e tenta alterar também no Bluetooth do celular ($originalBleName).",
+            subtitle = "Define o nome exibido para esta moto dentro do aplicativo ($originalBleName).",
             content = content,
             neutralText = if (currentCustom != null) "Restaurar" else null,
             onNeutral = if (currentCustom != null) { dlg: Dialog ->
@@ -3201,41 +2565,7 @@ class MainActivity : Activity() {
                 refreshPinnedBikeUi()
                 refreshDeviceListUi()
                 refreshMaintenanceUi(maintenanceManager.getSnapshot())
-                val aliasRes = bleManager.tryApplySystemBluetoothAlias(address, "")
-                when (aliasRes) {
-                    SystemAliasResult.CLEARED -> toast("Nome original restaurado no app e no Bluetooth ($originalBleName)")
-                    SystemAliasResult.NEEDS_ASSOCIATION -> {
-                        pendingAliasAddress = address
-                        pendingAliasOriginalName = originalBleName
-                        pendingAliasValue = ""
-                        bleManager.requestCompanionAssociation(
-                            activity = this,
-                            address = address,
-                            onIntentSenderReady = { sender ->
-                                try {
-                                    startIntentSenderForResult(sender, REQ_COMPANION_ALIAS, null, 0, 0, 0)
-                                } catch (_: Exception) {
-                                    pendingAliasAddress = null
-                                    toast("Nome restaurado no app ($originalBleName)")
-                                }
-                            },
-                            onAlreadyAssociated = {
-                                val retry = bleManager.tryApplySystemBluetoothAlias(address, "")
-                                pendingAliasAddress = null
-                                if (retry == SystemAliasResult.CLEARED) {
-                                    toast("Nome original restaurado no app e no Bluetooth ($originalBleName)")
-                                } else {
-                                    toast("Nome restaurado no app ($originalBleName)")
-                                }
-                            },
-                            onError = {
-                                pendingAliasAddress = null
-                                toast("Nome restaurado no app ($originalBleName)")
-                            }
-                        )
-                    }
-                    else -> toast("Nome original restaurado no app ($originalBleName)")
-                }
+                toast("Nome original restaurado ($originalBleName)")
                 dlg.dismiss()
             } else null,
             confirmText = "Salvar"
@@ -3247,47 +2577,7 @@ class MainActivity : Activity() {
             refreshDeviceListUi()
             refreshMaintenanceUi(maintenanceManager.getSnapshot())
             val shown = preferences.getDisplayName(address, originalBleName)
-            val aliasRes = bleManager.tryApplySystemBluetoothAlias(address, typed)
-            when (aliasRes) {
-                SystemAliasResult.APPLIED ->
-                    toast("Nome salvo no app e no Bluetooth do celular: $shown")
-                SystemAliasResult.CLEARED ->
-                    toast("Nome restaurado no app e no Bluetooth: $shown")
-                SystemAliasResult.NEEDS_ASSOCIATION -> {
-                    pendingAliasAddress = address
-                    pendingAliasOriginalName = originalBleName
-                    pendingAliasValue = typed
-                    bleManager.requestCompanionAssociation(
-                        activity = this,
-                        address = address,
-                        onIntentSenderReady = { sender ->
-                            try {
-                                startIntentSenderForResult(sender, REQ_COMPANION_ALIAS, null, 0, 0, 0)
-                            } catch (_: Exception) {
-                                pendingAliasAddress = null
-                                toast("Nome salvo no aplicativo: $shown")
-                            }
-                        },
-                        onAlreadyAssociated = {
-                            val retry = bleManager.tryApplySystemBluetoothAlias(address, typed)
-                            pendingAliasAddress = null
-                            if (retry == SystemAliasResult.APPLIED || retry == SystemAliasResult.CLEARED) {
-                                toast("Nome salvo no app e no Bluetooth do celular: $shown")
-                            } else {
-                                toast("Nome salvo no aplicativo: $shown")
-                            }
-                        },
-                        onError = { reason ->
-                            pendingAliasAddress = null
-                            toast("Salvo no app ($shown). Bluetooth do celular: $reason")
-                        }
-                    )
-                }
-                SystemAliasResult.UNSUPPORTED ->
-                    toast("Salvo no app ($shown). Renomear no Bluetooth requer Android 11+.")
-                else ->
-                    toast("Nome salvo neste aplicativo: $shown")
-            }
+            toast("Nome salvo: $shown")
             dlg.dismiss()
         }
         handle.dialog.show()
@@ -3352,7 +2642,7 @@ class MainActivity : Activity() {
                 searchBox.requestFocus()
             }
         }
-        val clearSearchIcon = M3Theme.makeTintedIcon(this, R.drawable.ic_call_end, 16, scheme.onSurfaceVariant)
+        val clearSearchIcon = M3Theme.makeTintedIcon(this, R.drawable.ic_close, 16, scheme.onSurfaceVariant)
         clearSearchIcon.layoutParams = FrameLayout.LayoutParams(dp(16), dp(16)).apply { gravity = Gravity.CENTER }
         clearSearchBtn.addView(clearSearchIcon)
         searchRow.addView(clearSearchBtn)
@@ -4091,7 +3381,7 @@ class MainActivity : Activity() {
 
         val btnStopNav = createM3Button(
             btnText = "Encerrar",
-            iconRes = R.drawable.ic_call_end,
+            iconRes = R.drawable.ic_close,
             bgColor = Color.TRANSPARENT,
             contentColor = scheme.error,
             rippleColor = scheme.rippleOnSurface,
@@ -4563,25 +3853,436 @@ class MainActivity : Activity() {
         selectedAppsSummaryText.text = "${selected.size} ativos: ${names.joinToString(", ")}$extra"
     }
 
-    private fun refreshAlertModeSelectionUi() {
-        val current = preferences.getPanelAlertMode()
-        for ((mode, views) in alertModeRows) {
-            val selected = mode == current
-            views.row.isSelected = selected
-            views.row.background = M3Theme.interactiveSurface(
-                context = this,
-                bgColor = if (selected) scheme.secondaryContainer else Color.TRANSPARENT,
-                radiusPx = 0f,
-                rippleColor = scheme.rippleOnSurface,
-                focusStrokeColor = scheme.primary
+    private fun openBikeModelSelectorDialog() {
+        var selectedModel = preferences.getBikeModel()
+        val sortedModels = BajajBikeModel.values().sortedBy { it.displayName.lowercase(Locale.US) }
+        val filters = listOf("Todos", "Dominar", "Pulsar", "Freedom")
+        var activeFilter = "Todos"
+
+        val dialogContent = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        val chipRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            weightSum = filters.size.toFloat()
+            clipToPadding = false
+            setPadding(dp(2), dp(2), dp(2), dp(2))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, 0, dp(10)) }
+        }
+        val chipViews = mutableListOf<Pair<String, TextView>>()
+
+        val scroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            isVerticalFadingEdgeEnabled = true
+            setFadingEdgeLength(dp(20))
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(280)
             )
-            views.leadIcon.imageTintList = ColorStateList.valueOf(
-                if (selected) scheme.onSecondaryContainer else scheme.onSurfaceVariant
+        }
+        val listCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            clipToPadding = false
+            setPadding(dp(2), dp(4), dp(2), dp(6))
+        }
+
+        fun updateChipStyles() {
+            for ((label, tv) in chipViews) {
+                val isActive = label == activeFilter
+                tv.background = M3Theme.interactiveSurface(
+                    context = this,
+                    bgColor = if (isActive) scheme.primaryContainer else scheme.surfaceContainerHigh,
+                    radiusPx = dp(18).toFloat(),
+                    rippleColor = scheme.rippleOnSurface,
+                    focusStrokeColor = scheme.primary,
+                    normalStrokeColor = if (isActive) 0 else scheme.outlineVariant,
+                    normalStrokeWidthPx = if (isActive) 0 else dp(1)
+                )
+                tv.setTextColor(if (isActive) scheme.onPrimaryContainer else scheme.onSurfaceVariant)
+            }
+        }
+
+        fun renderFilteredList(filter: String) {
+            listCol.removeAllViews()
+            val filtered = when (filter) {
+                "Dominar" -> sortedModels.filter { it.displayName.contains("Dominar", ignoreCase = true) }
+                "Pulsar" -> sortedModels.filter { it.displayName.contains("Pulsar", ignoreCase = true) }
+                "Freedom" -> sortedModels.filter { it.displayName.contains("Freedom", ignoreCase = true) }
+                else -> sortedModels
+            }
+
+            val rowBadges = mutableListOf<Pair<BajajBikeModel, Triple<LinearLayout, TextView, ImageView>>>()
+
+            fun updateRowSelection() {
+                for ((m, triple) in rowBadges) {
+                    val isSel = m == selectedModel
+                    triple.first.background = M3Theme.interactiveSurface(
+                        context = this,
+                        bgColor = if (isSel) scheme.secondaryContainer else scheme.surfaceContainerLow,
+                        radiusPx = dp(12).toFloat(),
+                        rippleColor = scheme.rippleOnSurface,
+                        focusStrokeColor = scheme.primary,
+                        normalStrokeColor = if (isSel) 0 else scheme.outlineVariant,
+                        normalStrokeWidthPx = if (isSel) 0 else dp(1)
+                    )
+                    triple.second.setTextColor(if (isSel) scheme.onSecondaryContainer else scheme.onSurface)
+                    triple.third.visibility = if (isSel) View.VISIBLE else View.INVISIBLE
+                }
+            }
+
+            filtered.forEachIndexed { idx, model ->
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    minimumHeight = dp(48)
+                    setPadding(dp(14), dp(10), dp(14), dp(10))
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        if (idx < filtered.lastIndex) setMargins(0, 0, 0, dp(8))
+                    }
+                    isClickable = true
+                    isFocusable = true
+                }
+                val tv = TextView(this).apply {
+                    text = model.displayName
+                    M3Theme.applyType(this, 14f, bold = true, color = scheme.onSurface)
+                    maxLines = 2
+                    ellipsize = TextUtils.TruncateAt.END
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f).apply {
+                        setMargins(0, 0, dp(8), 0)
+                    }
+                }
+                row.addView(tv)
+                val check = M3Theme.makeTintedIcon(this, R.drawable.ic_check, 18, scheme.onSecondaryContainer)
+                row.addView(check)
+                rowBadges.add(model to Triple(row, tv, check))
+                row.setOnClickListener {
+                    selectedModel = model
+                    updateRowSelection()
+                }
+                listCol.addView(row)
+            }
+
+            updateRowSelection()
+
+            val targetHeight = if (filtered.size <= 4) {
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            } else {
+                dp(280)
+            }
+            if (scroll.layoutParams.height != targetHeight) {
+                scroll.layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    targetHeight
+                )
+            }
+            scroll.scrollTo(0, 0)
+        }
+
+        filters.forEachIndexed { idx, filter ->
+            val chip = TextView(this).apply {
+                text = filter
+                M3Theme.applyType(this, 12f, bold = true, color = scheme.onSurfaceVariant)
+                gravity = Gravity.CENTER
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(dp(4), dp(8), dp(4), dp(8))
+                isClickable = true
+                isFocusable = true
+                layoutParams = LinearLayout.LayoutParams(
+                    0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    1.0f
+                ).apply {
+                    if (idx < filters.lastIndex) setMargins(0, 0, dp(4), 0)
+                }
+                setOnClickListener {
+                    if (activeFilter != filter) {
+                        activeFilter = filter
+                        updateChipStyles()
+                        renderFilteredList(filter)
+                    }
+                }
+            }
+            chipViews.add(filter to chip)
+            chipRow.addView(chip)
+        }
+
+        dialogContent.addView(chipRow)
+        scroll.addView(listCol)
+        dialogContent.addView(scroll)
+
+        updateChipStyles()
+        renderFilteredList(activeFilter)
+
+        val handle = createM3Dialog(
+            title = "Modelo da moto",
+            subtitle = "Escolha o modelo da sua motocicleta Bajaj.",
+            content = dialogContent,
+            confirmText = "Salvar"
+        ) { dlg ->
+            preferences.setBikeModel(selectedModel, manual = true)
+            refreshBikeModelUi()
+            toast("Modelo salvo: ${selectedModel.displayName}")
+            dlg.dismiss()
+        }
+        handle.dialog.show()
+    }
+
+    private fun showWelcomeNoticeDialogIfNeeded(): Boolean {
+        if (welcomeDialogShownThisSession || !preferences.shouldShowWelcomeDialog()) return false
+        welcomeDialogShownThisSession = true
+
+        val wrapper = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
             )
-            views.label.setTextColor(if (selected) scheme.onSecondaryContainer else scheme.onSurface)
-            views.desc.setTextColor(if (selected) scheme.onSecondaryContainer else scheme.onSurfaceVariant)
-            views.checkBadge.imageTintList = ColorStateList.valueOf(scheme.onSecondaryContainer)
-            views.checkBadge.visibility = if (selected) View.VISIBLE else View.INVISIBLE
+        }
+
+        val maxTextScrollHeight = (resources.displayMetrics.heightPixels * 0.34f).toInt()
+        val scroll = object : ScrollView(this) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val mode = View.MeasureSpec.getMode(heightMeasureSpec)
+                val size = View.MeasureSpec.getSize(heightMeasureSpec)
+                val cappedSpec = if (mode == View.MeasureSpec.UNSPECIFIED || size > maxTextScrollHeight) {
+                    View.MeasureSpec.makeMeasureSpec(maxTextScrollHeight, View.MeasureSpec.AT_MOST)
+                } else {
+                    heightMeasureSpec
+                }
+                super.onMeasure(widthMeasureSpec, cappedSpec)
+            }
+        }.apply {
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        val scrollContent = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        val heroBadge = FrameLayout(this).apply {
+            background = M3Theme.roundedSurface(scheme.primaryContainer, dp(24).toFloat())
+            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                setMargins(0, 0, 0, dp(12))
+            }
+        }
+        val heroIcon = M3Theme.makeTintedIcon(this, R.drawable.ic_two_wheeler, 24, scheme.onPrimaryContainer)
+        heroIcon.layoutParams = FrameLayout.LayoutParams(dp(24), dp(24)).apply { gravity = Gravity.CENTER }
+        heroBadge.addView(heroIcon)
+        scrollContent.addView(heroBadge)
+
+        val messageView = TextView(this).apply {
+            text = "Seja bem-vindo ao RideNav Link!\n\n" +
+                "Este aplicativo é um projeto independente e em desenvolvimento contínuo, criado por uma única pessoa para ajudar motociclistas Bajaj a navegar com mais praticidade e segurança.\n\n" +
+                "Como não tenho acesso físico a todos os modelos e painéis da marca, alguns recursos podem se comportar de forma diferente dependendo da moto — todo retorno da comunidade ajuda a melhorar cada versão.\n\n" +
+                "O app é totalmente gratuito. Se ele for útil no seu dia a dia e você quiser apoiar, qualquer doação faz muita diferença — e assim que atingirmos o valor necessário, o app será publicado oficialmente na Google Play Store!"
+            M3Theme.applyRole(this, M3TypeRole.BODY_MEDIUM, scheme.onSurfaceVariant)
+            setLineSpacing(0f, 1.35f)
+        }
+        scrollContent.addView(messageView)
+        scroll.addView(scrollContent)
+        wrapper.addView(scroll)
+
+        val donationBtnRow = createTwoColRow(bottomMarginDp = 0).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, dp(14), 0, 0) }
+        }
+        val btnWelcomePix = createM3Button(
+            btnText = "Copiar PIX",
+            iconRes = R.drawable.ic_content_copy,
+            bgColor = scheme.primary,
+            contentColor = scheme.onPrimary,
+            rippleColor = scheme.rippleOnPrimary,
+            bottomMarginDp = 0
+        ) {
+            triggerPixDonation()
+        }.apply {
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f).apply {
+                setMargins(0, 0, dp(4), 0)
+            }
+        }
+        val btnWelcomeKofi = createM3Button(
+            btnText = "Ko-fi",
+            iconRes = R.drawable.ic_favorite,
+            bgColor = scheme.secondaryContainer,
+            contentColor = scheme.onSecondaryContainer,
+            rippleColor = scheme.rippleOnSurface,
+            bottomMarginDp = 0
+        ) {
+            triggerKofiDonation()
+        }.apply {
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f).apply {
+                setMargins(dp(4), 0, 0, 0)
+            }
+        }
+        donationBtnRow.addView(btnWelcomePix)
+        donationBtnRow.addView(btnWelcomeKofi)
+        wrapper.addView(donationBtnRow)
+
+        val dontShowAgainCheck = CheckBox(this).apply {
+            text = "Não mostrar esta mensagem novamente"
+            setTextColor(scheme.onSurface)
+            textSize = 13f
+            buttonTintList = ColorStateList.valueOf(scheme.primary)
+            gravity = Gravity.CENTER_VERTICAL
+            includeFontPadding = false
+            minHeight = dp(40)
+            setPadding(dp(6), 0, 0, 0)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, dp(12), 0, 0) }
+        }
+        wrapper.addView(dontShowAgainCheck)
+
+        val handle = createM3Dialog(
+            title = "Projeto Independente",
+            subtitle = "Feito de motociclista para motociclista",
+            content = wrapper,
+            cancelText = "Fechar",
+            confirmText = "Entendi"
+        ) { dlg ->
+            if (dontShowAgainCheck.isChecked) {
+                preferences.setHideWelcomeDialog(true)
+            }
+            dlg.dismiss()
+        }
+        handle.dialog.setOnDismissListener {
+            showAlwaysLocationPromptIfNeeded()
+        }
+        handle.dialog.show()
+        return true
+    }
+
+    private fun showAlwaysLocationPromptIfNeeded() {
+        if (alwaysLocationPromptShownThisSession || hasAlwaysLocationPermission()) return
+        alwaysLocationPromptShownThisSession = true
+
+        val messageView = TextView(this).apply {
+            text = "Para que a contagem fluida de curvas, a reta final até o destino e o odômetro continuem funcionando mesmo com a tela apagada ou o celular no bolso, o Android precisa da permissão de localização definida como \"Permitir o tempo todo\".\n\n" +
+                "Ao tocar em \"Ativar agora\", o sistema abrirá a tela de permissão para você escolher \"Permitir o tempo todo\"."
+            M3Theme.applyRole(this, M3TypeRole.BODY_MEDIUM, scheme.onSurfaceVariant)
+            setLineSpacing(0f, 1.35f)
+        }
+
+        val handle = createM3Dialog(
+            title = "Localização o tempo todo",
+            subtitle = "Recomendado para GPS com a tela apagada",
+            content = messageView,
+            cancelText = "Agora não",
+            confirmText = "Ativar agora"
+        ) { dlg ->
+            dlg.dismiss()
+            requestAlwaysLocationPermission()
+        }
+        handle.dialog.show()
+    }
+
+    private fun triggerPixDonation() {
+        val pixKey = "d5c50784-cdd3-4426-8778-d65e841c8dbb"
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+        if (clipboard != null) {
+            val clip = android.content.ClipData.newPlainText("Chave PIX", pixKey)
+            clipboard.setPrimaryClip(clip)
+        }
+        toast(getString(R.string.donation_pix_copied))
+    }
+
+    private fun triggerKofiDonation() {
+        try {
+            val kofiIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://ko-fi.com/jonasoliveira"))
+            startActivity(kofiIntent)
+        } catch (e: Exception) {
+            toast("Erro ao abrir Ko-fi: ${e.message}")
+        }
+    }
+
+    private fun buildDonationSection(parent: LinearLayout) {
+        addSectionHeader(parent, getString(R.string.donation_section_title))
+        val donationCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            background = M3Theme.roundedSurface(scheme.surfaceContainerLow, dp(16).toFloat())
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, 0, dp(16)) }
+        }
+
+        val donationDesc = TextView(this).apply {
+            text = getString(R.string.donation_desc)
+            M3Theme.applyRole(this, M3TypeRole.BODY_MEDIUM, scheme.onSurfaceVariant)
+            setLineSpacing(0f, 1.25f)
+            setPadding(0, 0, 0, dp(12))
+        }
+        donationCard.addView(donationDesc)
+
+        val donationBtnRow = createTwoColRow(bottomMarginDp = 0)
+
+        val btnPix = createM3Button(
+            btnText = getString(R.string.donation_pix_btn),
+            iconRes = R.drawable.ic_content_copy,
+            bgColor = scheme.primary,
+            contentColor = scheme.onPrimary,
+            rippleColor = scheme.rippleOnPrimary,
+            bottomMarginDp = 0
+        ) {
+            triggerPixDonation()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1.0f).apply {
+                setMargins(0, 0, dp(4), 0)
+            }
+        }
+
+        val btnKofi = createM3Button(
+            btnText = getString(R.string.donation_kofi_btn),
+            iconRes = R.drawable.ic_favorite,
+            bgColor = scheme.secondaryContainer,
+            contentColor = scheme.onSecondaryContainer,
+            rippleColor = scheme.rippleOnSurface,
+            bottomMarginDp = 0
+        ) {
+            triggerKofiDonation()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1.0f).apply {
+                setMargins(dp(4), 0, 0, 0)
+            }
+        }
+
+        donationBtnRow.addView(btnPix)
+        donationBtnRow.addView(btnKofi)
+        donationCard.addView(donationBtnRow)
+        parent.addView(donationCard)
+    }
+
+    private fun refreshBikeModelUi() {
+        val model = preferences.getBikeModel()
+        if (::bikeModelSummaryText.isInitialized) {
+            bikeModelSummaryText.text = model.displayName
+        }
+        val controlsVisibility = if (model.supportsHandlebarControls) View.VISIBLE else View.GONE
+        if (::integrationsSectionHeader.isInitialized) {
+            integrationsSectionHeader.visibility = controlsVisibility
+        }
+        if (::integrationsCardContainer.isInitialized) {
+            integrationsCardContainer.visibility = controlsVisibility
         }
     }
 
@@ -4609,6 +4310,21 @@ class MainActivity : Activity() {
         return answerOk && sendSmsOk && recvSmsOk
     }
 
+    private fun hasFineLocationPermission(): Boolean {
+        return checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun hasBackgroundLocationPermission(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            return hasFineLocationPermission()
+        }
+        return checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun hasAlwaysLocationPermission(): Boolean {
+        return hasFineLocationPermission() && hasBackgroundLocationPermission()
+    }
+
     private fun refreshDiagnosticsUi() {
         val listenerEnabled = MapsNotificationListener.isEnabledInSettings(this)
         val listenerBound = bleManager.isNotificationListenerConnected()
@@ -4616,6 +4332,9 @@ class MainActivity : Activity() {
         val batteryIgnored = isIgnoringBatteryOptimizationsCompat()
         val callsAndContactsOk = hasCallAndContactPermissions()
         val smsAndControlsOk = hasSmsAndCallControlPermissions()
+        val fineLocationOk = hasFineLocationPermission()
+        val bgLocationOk = hasBackgroundLocationPermission()
+        val alwaysLocationOk = fineLocationOk && bgLocationOk
 
         if (::mapsListenerStatusText.isInitialized) {
             mapsListenerStatusText.text = when {
@@ -4658,7 +4377,7 @@ class MainActivity : Activity() {
             } else {
                 recBatteryStatusText.text = "Recomendado • toque para liberar em segundo plano"
                 recBatteryStatusText.setTextColor(scheme.warning)
-                recBatteryIcon.setImageResource(R.drawable.ic_arrow_right)
+                recBatteryIcon.setImageResource(R.drawable.ic_chevron_right)
                 recBatteryIcon.imageTintList = ColorStateList.valueOf(scheme.warning)
             }
         }
@@ -4680,7 +4399,7 @@ class MainActivity : Activity() {
                 else -> {
                     recListenerStatusText.text = "Pendente • toque para ativar leitura"
                     recListenerStatusText.setTextColor(scheme.error)
-                    recListenerIcon.setImageResource(R.drawable.ic_arrow_right)
+                    recListenerIcon.setImageResource(R.drawable.ic_chevron_right)
                     recListenerIcon.imageTintList = ColorStateList.valueOf(scheme.error)
                 }
             }
@@ -4695,7 +4414,7 @@ class MainActivity : Activity() {
             } else {
                 recContactsStatusText.text = "Pendente • toque para exibir quem está ligando"
                 recContactsStatusText.setTextColor(scheme.error)
-                recContactsIcon.setImageResource(R.drawable.ic_arrow_right)
+                recContactsIcon.setImageResource(R.drawable.ic_chevron_right)
                 recContactsIcon.imageTintList = ColorStateList.valueOf(scheme.error)
             }
         }
@@ -4709,8 +4428,46 @@ class MainActivity : Activity() {
             } else {
                 recSmsAndControlsStatusText.text = "Opcional • toque para liberar atender, recusar e SMS"
                 recSmsAndControlsStatusText.setTextColor(scheme.warning)
-                recSmsAndControlsIcon.setImageResource(R.drawable.ic_arrow_right)
+                recSmsAndControlsIcon.setImageResource(R.drawable.ic_chevron_right)
                 recSmsAndControlsIcon.imageTintList = ColorStateList.valueOf(scheme.warning)
+            }
+        }
+
+        if (::recLocationStatusText.isInitialized) {
+            when {
+                alwaysLocationOk -> {
+                    recLocationStatusText.text = "Ativo • o tempo todo (funciona com a tela apagada)"
+                    recLocationStatusText.setTextColor(scheme.tertiary)
+                    recLocationIcon.setImageResource(R.drawable.ic_check)
+                    recLocationIcon.imageTintList = ColorStateList.valueOf(scheme.tertiary)
+                }
+                fineLocationOk -> {
+                    recLocationStatusText.text = "Apenas durante o uso • toque para liberar 'o tempo todo'"
+                    recLocationStatusText.setTextColor(scheme.warning)
+                    recLocationIcon.setImageResource(R.drawable.ic_chevron_right)
+                    recLocationIcon.imageTintList = ColorStateList.valueOf(scheme.warning)
+                }
+                else -> {
+                    recLocationStatusText.text = "Pendente • toque para liberar GPS preciso"
+                    recLocationStatusText.setTextColor(scheme.error)
+                    recLocationIcon.setImageResource(R.drawable.ic_chevron_right)
+                    recLocationIcon.imageTintList = ColorStateList.valueOf(scheme.error)
+                }
+            }
+        }
+
+        if (::cockpitLocationWarningCard.isInitialized) {
+            if (alwaysLocationOk) {
+                cockpitLocationWarningCard.visibility = View.GONE
+            } else {
+                cockpitLocationWarningCard.visibility = View.VISIBLE
+                if (!fineLocationOk) {
+                    cockpitLocationWarningTitle.text = "Localização precisa desativada"
+                    cockpitLocationWarningDetail.text = "Toque para liberar o GPS e ativar curvas, reta final e odômetro."
+                } else {
+                    cockpitLocationWarningTitle.text = "Localização o tempo todo desativada"
+                    cockpitLocationWarningDetail.text = "Toque para selecionar 'Permitir o tempo todo' e manter o GPS ativo com a tela apagada."
+                }
             }
         }
 
@@ -4719,6 +4476,9 @@ class MainActivity : Activity() {
             homeNavSummaryText.text = preferences.getHomeNavigationQuery()
                 .ifBlank { "Não definido (busca \"casa\" no Maps)" }
             preferredMediaSummaryText.text = resolveMediaPackageDisplay(preferences.getPreferredMediaPackage())
+            if (::mapsRoadAlertsSwitch.isInitialized && mapsRoadAlertsSwitch.isChecked != preferences.isMapsRoadAlertsEnabled()) {
+                mapsRoadAlertsSwitch.isChecked = preferences.isMapsRoadAlertsEnabled()
+            }
             if (clusterControlsSwitch.isChecked != preferences.isClusterControlsEnabled()) {
                 clusterControlsSwitch.isChecked = preferences.isClusterControlsEnabled()
             }
@@ -4743,9 +4503,6 @@ class MainActivity : Activity() {
         }
     }
 
-    // =========================================================================
-    // HELPERS DE NAVEGAÇÃO & MANOBRAS
-    // =========================================================================
     private fun createSegmentedChoiceChip(
         text: String,
         isLeft: Boolean,
@@ -4761,9 +4518,9 @@ class MainActivity : Activity() {
         val chip = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            minimumHeight = dp(48)
+            minimumHeight = dp(44)
             setPadding(dp(10), dp(10), dp(10), dp(10))
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1.0f).apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f).apply {
                 if (isLeft) setMargins(0, 0, dp(4), 0) else setMargins(dp(4), 0, 0, 0)
             }
             isClickable = true
@@ -4775,155 +4532,8 @@ class MainActivity : Activity() {
         return chip to tv
     }
 
-    private fun refreshNavigationModeUi() {
-        if (!::blinkOffChip.isInitialized) return
-        val applyStyle = { chip: LinearLayout, label: TextView, selected: Boolean ->
-            chip.isSelected = selected
-            chip.background = M3Theme.interactiveSurface(
-                context = this,
-                bgColor = if (selected) scheme.secondaryContainer else scheme.surfaceContainerLow,
-                radiusPx = dp(999).toFloat(),
-                rippleColor = scheme.rippleOnSurface,
-                focusStrokeColor = scheme.primary,
-                normalStrokeColor = if (selected) 0 else scheme.outlineVariant,
-                normalStrokeWidthPx = if (selected) 0 else dp(1)
-            )
-            label.setTextColor(if (selected) scheme.onSecondaryContainer else scheme.onSurfaceVariant)
-        }
-        applyStyle(blinkOffChip, blinkOffLabel, !simulateBlinkNearTurn)
-        applyStyle(blinkOnChip, blinkOnLabel, simulateBlinkNearTurn)
-        refreshManeuverTilesUi()
-    }
-
-    private fun refreshRoundaboutExitUi() {
-        for (i in roundaboutChips.indices) {
-            val exitNum = i + 1
-            val selected = exitNum == selectedRoundaboutExit
-            val chip = roundaboutChips[i]
-            val label = roundaboutChipLabels[i]
-            chip.isSelected = selected
-            chip.background = M3Theme.interactiveSurface(
-                context = this,
-                bgColor = if (selected) scheme.primaryContainer else scheme.surfaceContainerLow,
-                radiusPx = dp(14).toFloat(),
-                rippleColor = scheme.rippleOnSurface,
-                focusStrokeColor = scheme.primary,
-                normalStrokeColor = if (selected) 0 else scheme.outlineVariant,
-                normalStrokeWidthPx = if (selected) 0 else dp(1)
-            )
-            label.setTextColor(if (selected) scheme.onPrimaryContainer else scheme.onSurfaceVariant)
-        }
-    }
-
-    private fun refreshManeuverTilesUi() {
-        maneuverTileControllers.forEach { it.invoke() }
-    }
-
-    private fun createDynamicManeuverTile(spec: ManeuverSpec, isLeft: Boolean): LinearLayout {
-        lateinit var iconView: ImageView
-        lateinit var subView: TextView
-
-        val computeTarget = {
-            val dist = if (simulateBlinkNearTurn && spec.supportsBlink) {
-                if (spec.solidCode == BajajProtocol.ARROW_DESTINATION_SOLID) 30 else 80
-            } else {
-                spec.solidDistMeters
-            }
-            val code = BajajProtocol.maneuverForDistance(spec.solidCode, dist)
-            val exit = if (spec.usesRoundaboutExit) selectedRoundaboutExit else 0
-            Triple(dist, code, exit)
-        }
-
-        val tile = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(12), dp(12), dp(12))
-            minimumHeight = dp(60)
-            background = M3Theme.interactiveSurface(
-                context = this@MainActivity,
-                bgColor = scheme.surfaceContainerLow,
-                radiusPx = dp(16).toFloat(),
-                rippleColor = scheme.rippleOnSurface,
-                focusStrokeColor = scheme.primary
-            )
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1.0f).apply {
-                if (isLeft) setMargins(0, 0, dp(4), 0) else setMargins(dp(4), 0, 0, 0)
-            }
-            isClickable = true
-            isFocusable = true
-            setOnClickListener {
-                val (dist, code, exit) = computeTarget()
-                val street = if (spec.usesRoundaboutExit) {
-                    "${exit}ª saída • ${spec.streetSample}"
-                } else {
-                    spec.streetSample
-                }
-                bleManager.sendNavigation(
-                    distanceMeters = dist,
-                    maneuverCode = code,
-                    text = street,
-                    totalDistanceMeters = maxOf(dist, spec.etdSampleMeters),
-                    roundaboutExit = exit,
-                    sourceLabel = "Teste"
-                )
-                toast("Manobra enviada: ${spec.title}")
-            }
-        }
-        applyTactileFeedback(tile)
-
-        iconView = M3Theme.makeTintedIcon(this, spec.iconRes, 22, scheme.primary)
-        (iconView.layoutParams as LinearLayout.LayoutParams).setMargins(0, 0, dp(10), 0)
-        tile.addView(iconView)
-
-        val textCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f)
-        }
-
-        val title = TextView(this).apply {
-            text = spec.title
-            M3Theme.applyType(this, 14f, bold = true, color = scheme.onSurface)
-            maxLines = 2
-            ellipsize = TextUtils.TruncateAt.END
-        }
-        textCol.addView(title)
-
-        subView = TextView(this).apply {
-            M3Theme.applyType(this, 12f, bold = false, color = scheme.onSurfaceVariant)
-            maxLines = 2
-            ellipsize = TextUtils.TruncateAt.END
-            setPadding(0, dp(2), 0, 0)
-        }
-        textCol.addView(subView)
-        tile.addView(textCol)
-
-        val syncUi: () -> Unit = {
-            val (dist, code, exit) = computeTarget()
-            val isBlink = BajajProtocol.isBlinkCode(code)
-            subView.text = when {
-                spec.hardwareNote != null -> "$dist m • ${spec.hardwareNote}"
-                spec.usesRoundaboutExit -> "$dist m • ${exit}ª saída"
-                !spec.supportsBlink -> "$dist m • Seta fixa"
-                isBlink -> "$dist m • Pisca"
-                else -> "$dist m • Seta fixa"
-            }
-            val tint = when {
-                spec.solidCode == BajajProtocol.ARROW_WRONG_WAY -> scheme.error
-                isBlink -> scheme.warning
-                spec.isAlertAccent -> scheme.error
-                spec.hardwareNote != null -> scheme.onSurfaceVariant
-                else -> scheme.primary
-            }
-            iconView.imageTintList = ColorStateList.valueOf(tint)
-        }
-        syncUi()
-        maneuverTileControllers.add(syncUi)
-
-        return tile
-    }
-
     // =========================================================================
-    // 6B. ABA 3: PERFIL, ODÔMETRO GPS & REVISÕES BAJAJ
+    // 6B. ABA 2: PERFIL, ODÔMETRO GPS & REVISÕES BAJAJ
     // =========================================================================
     private fun buildProfileTab(parent: LinearLayout) {
         // Banner condicional de revisão próxima / vencida
@@ -5191,6 +4801,42 @@ class MainActivity : Activity() {
         riderAndBikeCard.addView(bikeRow)
 
         parent.addView(riderAndBikeCard)
+
+        // Controle opcional para ativar/desativar odômetro estimado e revisões
+        val maintenanceToggleCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = M3Theme.roundedSurface(scheme.surfaceContainerLow, dp(16).toFloat())
+            clipToOutline = true
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, 0, dp(10)) }
+        }
+        val maintenanceTogglePair = createM3SwitchRow(
+            title = "Odômetro estimado e revisões",
+            subtitle = "Calcula km via GPS e exibe alertas de revisão Bajaj",
+            iconRes = R.drawable.ic_build_wrench,
+            checked = preferences.isMaintenanceFeaturesEnabled(),
+            contentDesc = "Ativar ou desativar odômetro estimado e plano de revisões"
+        ) { checked ->
+            preferences.setMaintenanceFeaturesEnabled(checked)
+            maintenanceManager.refreshTrackingAndNotify()
+            refreshMaintenanceUi(maintenanceManager.getSnapshot())
+            toast(if (checked) "Odômetro e revisões ativados" else "Odômetro e revisões desativados")
+        }
+        maintenanceFeaturesSwitch = maintenanceTogglePair.second
+        maintenanceToggleCard.addView(maintenanceTogglePair.first)
+        parent.addView(maintenanceToggleCard)
+
+        profileMaintenanceContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = if (preferences.isMaintenanceFeaturesEnabled()) View.VISIBLE else View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        parent.addView(profileMaintenanceContainer)
 
         // Hero de Odômetro & Próxima Revisão
         val odoCard = LinearLayout(this).apply {
@@ -5469,10 +5115,10 @@ class MainActivity : Activity() {
         odoBtnRow.addView(btnAdjustKm)
         odoBtnRow.addView(btnMarkDone)
         odoCard.addView(odoBtnRow)
-        parent.addView(odoCard)
+        profileMaintenanceContainer.addView(odoCard)
 
         // Configurações do Odômetro via GPS
-        addSectionHeader(parent, "Odômetro via GPS")
+        addSectionHeader(profileMaintenanceContainer, "Odômetro via GPS")
         val gpsSettingsCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = M3Theme.roundedSurface(scheme.surfaceContainerLow, dp(16).toFloat())
@@ -5518,11 +5164,11 @@ class MainActivity : Activity() {
         }
         profileGpsOnlyConnectedSwitch = gpsBleOnlyPair.second
         gpsSettingsCard.addView(gpsBleOnlyPair.first)
-        parent.addView(gpsSettingsCard)
+        profileMaintenanceContainer.addView(gpsSettingsCard)
 
         // Plano unificado de revisões Bajaj
-        addSectionHeader(parent, "Plano de revisões Bajaj")
-        parent.addView(TextView(this).apply {
+        addSectionHeader(profileMaintenanceContainer, "Plano de revisões Bajaj")
+        profileMaintenanceContainer.addView(TextView(this).apply {
             text = "1ª revisão em 1.000 km (1 ou 3 meses) e demais a cada 5.000 km ou 6 meses, o que ocorrer primeiro. Toque em qualquer etapa para marcar ou editar."
             M3Theme.applyRole(this, M3TypeRole.BODY_SMALL, scheme.onSurfaceVariant)
             setPadding(dp(4), 0, dp(4), dp(8))
@@ -5538,95 +5184,78 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { setMargins(0, 0, 0, dp(8)) }
         }
-        parent.addView(profileScheduleListContainer)
+        profileMaintenanceContainer.addView(profileScheduleListContainer)
 
         // Support & Donation Section (Material 3 Card)
-        addSectionHeader(parent, getString(R.string.donation_section_title))
-        val donationCard = LinearLayout(this).apply {
+        buildDonationSection(parent)
+
+        // Diagnóstico ao vivo (somente leitura)
+        addSectionHeader(parent, "Diagnóstico ao vivo")
+        val diagBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(16))
+            setPadding(dp(16), dp(14), dp(16), dp(14))
             background = M3Theme.roundedSurface(scheme.surfaceContainerLow, dp(16).toFloat())
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, dp(16)) }
+            )
         }
-
-        val donationDesc = TextView(this).apply {
-            text = getString(R.string.donation_desc)
-            M3Theme.applyRole(this, M3TypeRole.BODY_MEDIUM, scheme.onSurfaceVariant)
-            setLineSpacing(0f, 1.25f)
-            setPadding(0, 0, 0, dp(12))
+        diagListenerText = TextView(this).apply {
+            M3Theme.applyType(this, 12f, bold = false, color = scheme.onSurfaceVariant)
+            setPadding(0, 0, 0, dp(4))
         }
-        donationCard.addView(donationDesc)
-
-        val donationBtnRow = createTwoColRow(bottomMarginDp = 0)
-
-        // Botão PIX (Copiar chave PIX e tentar abrir app de banco ou Toast)
-        val pixKey = "d5c50784-cdd3-4426-8778-d65e841c8dbb"
-        val btnPix = createM3Button(
-            btnText = getString(R.string.donation_pix_btn),
-            iconRes = R.drawable.ic_check,
-            bgColor = scheme.primary,
-            contentColor = scheme.onPrimary,
-            rippleColor = scheme.rippleOnPrimary,
-            bottomMarginDp = 0
-        ) {
-            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
-            if (clipboard != null) {
-                val clip = android.content.ClipData.newPlainText("Chave PIX", pixKey)
-                clipboard.setPrimaryClip(clip)
-            }
-            toast(getString(R.string.donation_pix_copied))
-
-            // Tenta abrir app bancário compatível ou seletor
-            try {
-                val bankIntent = Intent(Intent.ACTION_VIEW).apply {
-                    data = Uri.parse("https://pix.bcb.gov.br")
-                }
-                startActivity(Intent.createChooser(bankIntent, "Abrir app de pagamento"))
-            } catch (_: Exception) {
-                // Toast já confirma chave copiada
-            }
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1.0f).apply {
-                setMargins(0, 0, dp(4), 0)
-            }
+        diagMapsText = TextView(this).apply {
+            M3Theme.applyType(this, 12f, bold = false, color = scheme.onSurfaceVariant)
+            setPadding(0, 0, 0, dp(4))
         }
-
-        // Botão Ko-fi (Abre o link web do Ko-fi)
-        val btnKofi = createM3Button(
-            btnText = getString(R.string.donation_kofi_btn),
-            iconRes = R.drawable.ic_search,
-            bgColor = scheme.secondaryContainer,
-            contentColor = scheme.onSecondaryContainer,
-            rippleColor = scheme.rippleOnSurface,
-            bottomMarginDp = 0
-        ) {
-            try {
-                val kofiIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://ko-fi.com/jonasoliveira"))
-                startActivity(kofiIntent)
-            } catch (e: Exception) {
-                toast("Erro ao abrir Ko-fi: ${e.message}")
-            }
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1.0f).apply {
-                setMargins(dp(4), 0, 0, 0)
-            }
+        diagMusicText = TextView(this).apply {
+            M3Theme.applyType(this, 12f, bold = false, color = scheme.onSurfaceVariant)
+            setPadding(0, 0, 0, dp(4))
         }
-
-        donationBtnRow.addView(btnPix)
-        donationBtnRow.addView(btnKofi)
-        donationCard.addView(donationBtnRow)
-        parent.addView(donationCard)
+        diagHeadsetVolText = TextView(this).apply {
+            M3Theme.applyType(this, 12f, bold = false, color = scheme.onSurfaceVariant)
+            setPadding(0, 0, 0, dp(4))
+        }
+        diagCallText = TextView(this).apply {
+            M3Theme.applyType(this, 12f, bold = false, color = scheme.onSurfaceVariant)
+            setPadding(0, 0, 0, dp(4))
+        }
+        diagAlertText = TextView(this).apply {
+            M3Theme.applyType(this, 12f, bold = false, color = scheme.onSurfaceVariant)
+            setPadding(0, 0, 0, dp(4))
+        }
+        diagControlsText = TextView(this).apply {
+            M3Theme.applyType(this, 12f, bold = false, color = scheme.onSurfaceVariant)
+            setPadding(0, 0, 0, dp(4))
+        }
+        diagBleText = TextView(this).apply {
+            M3Theme.applyType(this, 12f, bold = false, color = scheme.onSurfaceVariant)
+        }
+        diagBox.addView(diagListenerText)
+        diagBox.addView(diagMapsText)
+        diagBox.addView(diagMusicText)
+        diagBox.addView(diagHeadsetVolText)
+        diagBox.addView(diagCallText)
+        diagBox.addView(diagAlertText)
+        diagBox.addView(diagControlsText)
+        diagBox.addView(diagBleText)
+        parent.addView(diagBox)
     }
 
     private fun refreshMaintenanceUi(snapshot: MaintenanceSnapshot) {
         lastMaintenanceSnapshot = snapshot
+        val maintenanceEnabled = preferences.isMaintenanceFeaturesEnabled()
 
-        // 1. Sub-aviso discreto no Cockpit (visível apenas quando NEAR ou OVERDUE)
+        if (::maintenanceFeaturesSwitch.isInitialized && maintenanceFeaturesSwitch.isChecked != maintenanceEnabled) {
+            maintenanceFeaturesSwitch.isChecked = maintenanceEnabled
+        }
+        if (::profileMaintenanceContainer.isInitialized) {
+            profileMaintenanceContainer.visibility = if (maintenanceEnabled) View.VISIBLE else View.GONE
+        }
+
+        // 1. Sub-aviso discreto no Cockpit (visível apenas quando NEAR ou OVERDUE e manutenção ativa)
         if (::cockpitMaintenanceNoticeCard.isInitialized) {
-            if (snapshot.alertLevel == MaintenanceAlertLevel.OK) {
+            if (!maintenanceEnabled || snapshot.alertLevel == MaintenanceAlertLevel.OK) {
                 cockpitMaintenanceNoticeCard.visibility = View.GONE
             } else {
                 val isOverdue = snapshot.alertLevel == MaintenanceAlertLevel.OVERDUE
@@ -5654,7 +5283,7 @@ class MainActivity : Activity() {
         if (!::profileOdometerValueText.isInitialized) return
 
         // 2. Banner no topo do Perfil
-        if (snapshot.alertLevel == MaintenanceAlertLevel.OK) {
+        if (!maintenanceEnabled || snapshot.alertLevel == MaintenanceAlertLevel.OK) {
             profileAlertBanner.visibility = View.GONE
         } else {
             val isOverdue = snapshot.alertLevel == MaintenanceAlertLevel.OVERDUE
@@ -5936,7 +5565,7 @@ class MainActivity : Activity() {
         })
         row.addView(textCol)
 
-        val trailing = M3Theme.makeTintedIcon(this, R.drawable.ic_arrow_right, 18, scheme.onSurfaceVariant)
+        val trailing = M3Theme.makeTintedIcon(this, R.drawable.ic_chevron_right, 18, scheme.onSurfaceVariant)
         row.addView(trailing)
         return row
     }
@@ -5958,6 +5587,8 @@ class MainActivity : Activity() {
     private fun openEditOdometerDialog() {
         val snap = lastMaintenanceSnapshot ?: maintenanceManager.getSnapshot()
         val scroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT
@@ -5965,6 +5596,8 @@ class MainActivity : Activity() {
         }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            clipToPadding = false
+            setPadding(dp(2), dp(2), dp(2), dp(4))
         }
         scroll.addView(content)
 
@@ -6082,12 +5715,19 @@ class MainActivity : Activity() {
         }
         val msScroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
+            isHorizontalFadingEdgeEnabled = true
+            setFadingEdgeLength(dp(24))
+            clipToPadding = false
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { setMargins(0, 0, 0, dp(14)) }
         }
-        val msRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val msRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            clipToPadding = false
+            setPadding(dp(2), dp(2), dp(12), dp(2))
+        }
         val msButtons = mutableListOf<Triple<Int, LinearLayout, TextView>>()
         val refreshMsChips = {
             for ((kmVal, chip, tv) in msButtons) {
@@ -6095,7 +5735,7 @@ class MainActivity : Activity() {
                 chip.background = M3Theme.interactiveSurface(
                     context = this,
                     bgColor = if (sel) scheme.secondaryContainer else scheme.surfaceContainer,
-                    radiusPx = dp(12).toFloat(),
+                    radiusPx = dp(18).toFloat(),
                     rippleColor = scheme.rippleOnSurface,
                     focusStrokeColor = scheme.primary,
                     normalStrokeColor = if (sel) 0 else scheme.outlineVariant,
@@ -6113,7 +5753,7 @@ class MainActivity : Activity() {
             val chip = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER
-                minimumHeight = dp(48)
+                minimumHeight = dp(40)
                 setPadding(dp(12), dp(8), dp(12), dp(8))
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -6293,7 +5933,7 @@ class MainActivity : Activity() {
     }
 
     // =========================================================================
-    // 7. NAVEGAÇÃO M3 DOCKADA (3 MENUS: Cockpit, Ações e Perfil)
+    // 7. NAVEGAÇÃO M3 DOCKADA (2 MENUS: Cockpit e Perfil)
     // =========================================================================
     private fun buildDockedBottomNav(parent: FrameLayout) {
         val wrapper = LinearLayout(this).apply {
@@ -6315,13 +5955,12 @@ class MainActivity : Activity() {
         val barRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            weightSum = 3.0f
+            weightSum = 2.0f
             minimumHeight = dp(76)
             setPadding(dp(8), dp(8), dp(8), dp(8))
         }
         barRow.addView(createNavItem("Cockpit", R.drawable.ic_nav_dashboard, 0, isRail = false))
-        barRow.addView(createNavItem("Ações", R.drawable.ic_nav_settings, 1, isRail = false))
-        barRow.addView(createNavItem("Perfil", R.drawable.ic_person, 2, isRail = false))
+        barRow.addView(createNavItem("Perfil", R.drawable.ic_person, 1, isRail = false))
         wrapper.addView(barRow)
 
         bottomNavWrapper = wrapper
@@ -6406,7 +6045,6 @@ class MainActivity : Activity() {
     private fun viewForTabIndex(index: Int): LinearLayout {
         return when (index) {
             0 -> tabCockpitContent
-            1 -> tabActionsContent
             else -> tabProfileContent
         }
     }
@@ -6419,7 +6057,7 @@ class MainActivity : Activity() {
         applyTabSelectionUi(newIndex, animate = animationsEnabled)
 
         if (!isWideLayout && ::hudClusterCard.isInitialized) {
-            hudClusterCard.visibility = if (newIndex == 2) View.GONE else View.VISIBLE
+            hudClusterCard.visibility = if (newIndex == 1) View.GONE else View.VISIBLE
         }
         if (isWideLayout) {
             wideRightScrollView?.scrollTo(0, 0)
@@ -6991,7 +6629,7 @@ class MainActivity : Activity() {
         textCol.addView(subTv)
         row.addView(textCol)
 
-        val chevron = M3Theme.makeTintedIcon(this, R.drawable.ic_arrow_right, 18, scheme.onSurfaceVariant)
+        val chevron = M3Theme.makeTintedIcon(this, R.drawable.ic_chevron_right, 18, scheme.onSurfaceVariant)
         row.addView(chevron)
         return row
     }
@@ -7007,7 +6645,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun addSectionHeader(parent: LinearLayout, title: String) {
+    private fun addSectionHeader(parent: LinearLayout, title: String): TextView {
         val tv = TextView(this).apply {
             text = title
             M3Theme.applyRole(this, M3TypeRole.TITLE_SMALL, scheme.onSurfaceVariant)
@@ -7015,6 +6653,7 @@ class MainActivity : Activity() {
         }
         M3Theme.markAccessibilityHeading(tv)
         parent.addView(tv)
+        return tv
     }
 
     private fun createHorizontalHairline(): View {
@@ -7165,6 +6804,21 @@ class MainActivity : Activity() {
         requestPermissions(perms, 104)
     }
 
+    private fun requestAlwaysLocationPermission() {
+        if (!hasFineLocationPermission()) {
+            requestOdometerLocationPermission()
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !hasBackgroundLocationPermission()) {
+            requestPermissions(
+                arrayOf(Manifest.permission.ACCESS_BACKGROUND_LOCATION),
+                105
+            )
+            return
+        }
+        toast("Localização o tempo todo já está ativa")
+    }
+
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         refreshDiagnosticsUi()
@@ -7174,6 +6828,19 @@ class MainActivity : Activity() {
             refreshMaintenanceUi(maintenanceManager.getSnapshot())
             if (!maintenanceManager.hasLocationPermission()) {
                 toast("Permissão de localização necessária para o odômetro GPS")
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !hasBackgroundLocationPermission()) {
+                requestAlwaysLocationPermission()
+            }
+            return
+        }
+
+        if (requestCode == 105) {
+            maintenanceManager.refreshTrackingAndNotify()
+            refreshMaintenanceUi(maintenanceManager.getSnapshot())
+            if (hasBackgroundLocationPermission()) {
+                toast("Localização o tempo todo ativada!")
+            } else {
+                toast("Selecione 'Permitir o tempo todo' para manter o GPS ativo com a tela apagada")
             }
             return
         }

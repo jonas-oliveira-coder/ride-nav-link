@@ -11,8 +11,8 @@ android {
         applicationId = "com.custom.ridenavlink"
         minSdk = 26
         targetSdk = 34
-        versionCode = 9
-        versionName = "2.4.4"
+        versionCode = 10
+        versionName = "2.5.0"
     }
 
     // Required for F-Droid & IzzyOnDroid Reproducible Builds (strips Google-encrypted dependency metadata)

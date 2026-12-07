@@ -1,9 +1,14 @@
-﻿package com.custom.ridenavlink
+package com.custom.ridenavlink
 
+import android.animation.ArgbEvaluator
+import android.animation.ValueAnimator
 import android.content.Context
 import android.content.res.ColorStateList
 import android.content.res.Configuration
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
@@ -13,9 +18,12 @@ import android.os.Build
 import android.provider.Settings
 import android.util.TypedValue
 import android.view.View
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.animation.DecelerateInterpolator
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import kotlin.math.roundToInt
 
 enum class M3TypeRole(val sizeSp: Float, val bold: Boolean, val family: String) {
     DISPLAY_NUMERAL(36f, true, "sans-serif-medium"),
@@ -452,5 +460,154 @@ object M3Theme {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             view.isAccessibilityHeading = true
         }
+    }
+}
+
+class M3SwitchView(
+    context: Context,
+    private val scheme: M3ColorScheme
+) : View(context) {
+
+    private val density = resources.displayMetrics.density
+    private fun dpf(dp: Float): Float = dp * density
+
+    private val trackWidthPx = dpf(52f)
+    private val trackHeightPx = dpf(32f)
+    private val strokeWidthPx = dpf(2f)
+    private val checkSizePx = dpf(14f).roundToInt()
+
+    private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val trackStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = strokeWidthPx
+    }
+    private val thumbPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val trackRect = RectF()
+    private val strokeRect = RectF()
+    private val argbEvaluator = ArgbEvaluator()
+    private val checkDrawable: Drawable? = context.getDrawable(R.drawable.ic_check)?.mutate()?.apply {
+        setTint(scheme.primary)
+    }
+
+    private var _checked = false
+    private var progress = 0f
+    private var animator: ValueAnimator? = null
+    private var checkedChangeListener: ((M3SwitchView, Boolean) -> Unit)? = null
+
+    var isChecked: Boolean
+        get() = _checked
+        set(value) {
+            setChecked(value, animate = false, notify = false)
+        }
+
+    init {
+        isClickable = true
+        isFocusable = true
+        setOnClickListener { toggle() }
+    }
+
+    fun setOnCheckedChangeListener(listener: ((M3SwitchView, Boolean) -> Unit)?) {
+        checkedChangeListener = listener
+    }
+
+    fun setChecked(checked: Boolean, animate: Boolean = true, notify: Boolean = false) {
+        val changed = _checked != checked
+        _checked = checked
+        val target = if (checked) 1f else 0f
+        animator?.cancel()
+        if (animate && isAttachedToWindow) {
+            animator = ValueAnimator.ofFloat(progress, target).apply {
+                duration = 180L
+                interpolator = DecelerateInterpolator()
+                addUpdateListener {
+                    progress = it.animatedValue as Float
+                    invalidate()
+                }
+                start()
+            }
+        } else {
+            progress = target
+            invalidate()
+        }
+        if (changed && notify) {
+            checkedChangeListener?.invoke(this, _checked)
+        }
+    }
+
+    fun toggle() {
+        setChecked(!_checked, animate = true, notify = true)
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val desiredW = (trackWidthPx + paddingLeft + paddingRight).roundToInt()
+        val desiredH = (trackHeightPx + paddingTop + paddingBottom).roundToInt()
+        setMeasuredDimension(
+            resolveSize(desiredW, widthMeasureSpec),
+            resolveSize(desiredH, heightMeasureSpec)
+        )
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val left = paddingLeft.toFloat()
+        val top = paddingTop + (height - paddingTop - paddingBottom - trackHeightPx) / 2f
+        val right = left + trackWidthPx
+        val bottom = top + trackHeightPx
+        val radius = trackHeightPx / 2f
+
+        trackRect.set(left, top, right, bottom)
+        trackPaint.color = argbEvaluator.evaluate(
+            progress,
+            scheme.surfaceContainerHighest,
+            scheme.primary
+        ) as Int
+        canvas.drawRoundRect(trackRect, radius, radius, trackPaint)
+
+        val strokeAlpha = ((1f - progress) * 255f).roundToInt().coerceIn(0, 255)
+        if (strokeAlpha > 0) {
+            val halfStroke = strokeWidthPx / 2f
+            strokeRect.set(
+                left + halfStroke,
+                top + halfStroke,
+                right - halfStroke,
+                bottom - halfStroke
+            )
+            trackStrokePaint.color = scheme.outline
+            trackStrokePaint.alpha = strokeAlpha
+            canvas.drawRoundRect(
+                strokeRect,
+                radius - halfStroke,
+                radius - halfStroke,
+                trackStrokePaint
+            )
+        }
+
+        val thumbRadius = dpf(8f + 4f * progress)
+        val thumbCx = left + dpf(16f + 20f * progress)
+        val thumbCy = top + trackHeightPx / 2f
+        thumbPaint.color = argbEvaluator.evaluate(progress, scheme.outline, scheme.onPrimary) as Int
+        canvas.drawCircle(thumbCx, thumbCy, thumbRadius, thumbPaint)
+
+        val checkAlpha = (((progress - 0.35f) / 0.65f) * 255f).roundToInt().coerceIn(0, 255)
+        if (checkAlpha > 0 && checkDrawable != null) {
+            val half = checkSizePx / 2
+            val cx = thumbCx.roundToInt()
+            val cy = thumbCy.roundToInt()
+            checkDrawable.alpha = checkAlpha
+            checkDrawable.setBounds(cx - half, cy - half, cx + half, cy + half)
+            checkDrawable.draw(canvas)
+        }
+    }
+
+    override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+        super.onInitializeAccessibilityNodeInfo(info)
+        info.className = "android.widget.Switch"
+        info.isCheckable = true
+        info.isChecked = _checked
+    }
+
+    override fun onDetachedFromWindow() {
+        animator?.cancel()
+        super.onDetachedFromWindow()
     }
 }

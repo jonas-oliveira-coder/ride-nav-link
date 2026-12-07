@@ -1,4 +1,4 @@
-﻿package com.custom.ridenavlink
+package com.custom.ridenavlink
 
 import android.Manifest
 import android.annotation.SuppressLint
@@ -86,7 +86,7 @@ class MaintenanceManager(
         const val CHANNEL_ID = "ridenav_maintenance_channel"
         const val NOTIFICATION_ID = 2001
         const val EXTRA_OPEN_TAB = "extra_open_tab"
-        const val TAB_PROFILE_INDEX = 2
+        const val TAB_PROFILE_INDEX = 1
 
         const val NEAR_KM_THRESHOLD = 100.0
         const val NEAR_DAYS_THRESHOLD = 15
@@ -147,6 +147,18 @@ class MaintenanceManager(
     }
 
     fun refreshTrackingAndNotify() {
+        if (!preferences.isMaintenanceFeaturesEnabled()) {
+            stopLocationUpdates()
+            try {
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                nm?.cancel(NOTIFICATION_ID)
+            } catch (_: Exception) {
+            }
+            val snapshot = getSnapshot()
+            mainHandler.post { onSnapshotUpdated?.invoke(snapshot) }
+            return
+        }
+
         val shouldTrack = preferences.isGpsOdometerEnabled() &&
             (!preferences.isGpsOdometerOnlyWhenConnected() || isBleConnected)
 

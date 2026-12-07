@@ -82,6 +82,13 @@ object GoogleMapsIconParser {
         val isRoundabout = entryName.contains("roundabout") || entryName.contains("rotary")
         if (isRoundabout) {
             val exit = when {
+                entryName.contains("sharp_right") -> 1
+                entryName.contains("normal_right") -> 2
+                entryName.contains("slight_right") -> 3
+                entryName.contains("straight") -> 4
+                entryName.contains("slight_left") -> 5
+                entryName.contains("normal_left") -> 6
+                entryName.contains("sharp_left") || entryName.contains("u_turn") || entryName.contains("uturn") -> 7
                 entryName.contains("1") || entryName.contains("first") -> 2
                 entryName.contains("2") || entryName.contains("second") -> 4
                 entryName.contains("3") || entryName.contains("third") -> 6
@@ -91,7 +98,7 @@ object GoogleMapsIconParser {
                 entryName.contains("7") || entryName.contains("seventh") -> 7
                 else -> 0
             }
-            val explicitClockwise = entryName.contains("cw") || entryName.contains("horario")
+            val explicitClockwise = entryName.contains("cw") && !entryName.contains("ccw") || entryName.contains("horario")
             val code = if (explicitClockwise || !counterClockwise) {
                 BajajProtocol.ARROW_ROUNDABOUT_RIGHT_SOLID
             } else {
@@ -106,6 +113,7 @@ object GoogleMapsIconParser {
             )
         }
 
+        val isRamp = entryName.contains("off_ramp") || entryName.contains("on_ramp") || entryName.contains("ramp")
         val code = when {
             entryName.contains("destination") || entryName.contains("flag") || entryName.contains("arrive") -> BajajProtocol.ARROW_DESTINATION_SOLID
             entryName.contains("ferry_train") || entryName.contains("train") -> BajajProtocol.ARROW_FERRY_TRAIN_SOLID
@@ -116,18 +124,19 @@ object GoogleMapsIconParser {
             entryName.contains("slight_right") -> BajajProtocol.ARROW_SLIGHT_RIGHT_SOLID
             entryName.contains("keep_right") -> BajajProtocol.ARROW_KEEP_RIGHT_SOLID
             entryName.contains("fork_right") -> BajajProtocol.ARROW_FORK_RIGHT_SOLID
-            entryName.contains("ramp_right") -> BajajProtocol.ARROW_RAMP_RIGHT_SOLID
+            entryName.contains("ramp_right") || (isRamp && entryName.contains("right")) -> BajajProtocol.ARROW_RAMP_RIGHT_SOLID
             entryName.contains("turn_right") || entryName.contains("right_turn") || entryName.contains("right") -> BajajProtocol.ARROW_RIGHT_SOLID
             entryName.contains("sharp_left") || entryName.contains("sharp_left_turn") -> BajajProtocol.ARROW_SHARP_LEFT_SOLID
             entryName.contains("slight_left") -> BajajProtocol.ARROW_SLIGHT_LEFT_SOLID
             entryName.contains("keep_left") -> BajajProtocol.ARROW_KEEP_LEFT_SOLID
             entryName.contains("fork_left") -> BajajProtocol.ARROW_FORK_LEFT_SOLID
-            entryName.contains("ramp_left") -> BajajProtocol.ARROW_RAMP_LEFT_SOLID
+            entryName.contains("ramp_left") || (isRamp && entryName.contains("left")) -> BajajProtocol.ARROW_RAMP_LEFT_SOLID
             entryName.contains("turn_left") || entryName.contains("left_turn") || entryName.contains("left") -> BajajProtocol.ARROW_LEFT_SOLID
             entryName.contains("fork") -> BajajProtocol.ARROW_FORK_RIGHT_SOLID
             entryName.contains("ramp") -> BajajProtocol.ARROW_RAMP_RIGHT_SOLID
             entryName.contains("merge") -> BajajProtocol.ARROW_MERGE
-            entryName.contains("straight") || entryName.contains("forward") || entryName.contains("continue") -> BajajProtocol.ARROW_STRAIGHT_SOLID
+            entryName.contains("straight") || entryName.contains("forward") || entryName.contains("continue") ||
+                entryName.contains("depart") || entryName.contains("name_change") -> BajajProtocol.ARROW_STRAIGHT_SOLID
             else -> null
         }
 

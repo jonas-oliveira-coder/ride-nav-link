@@ -1,0 +1,5 @@
+- Seletor individual de modelos Bajaj (Dominar, Pulsar, Freedom) com filtros e rotatórias adaptadas por painel.
+- Alertas do Google Maps (polícia, radar, acidente, perigo) exibidos como chamada breve de 4 s no painel.
+- Contagem regressiva mais rápida perto da curva e reta final por GPS à prova de troca de ícone.
+- Correção do nome de contato em ligações do WhatsApp e aviso de localização "o tempo todo".
+- Novos switches Material 3, ícones revisados, opção para desativar odômetro e apoio via PIX/Ko-fi.

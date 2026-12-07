@@ -300,5 +300,16 @@ class IconShapeClassifierTest {
         drawArrowHead(primRamp, 52.0, 10.0, 0.78, -0.62, 11.0, 8.0)
         assertClassified(BajajProtocol.ARROW_RAMP_RIGHT_SOLID, primRamp, secRamp, msg = "Dual-Tone Ramp Right")
     }
+
+    @Test
+    fun testSinglePathSymmetricMerge() {
+        // Matches Google Maps maneuver_merge (two solid bottom legs merging into centered upward arrow)
+        val g = emptyMask()
+        drawCapsule(g, 16.0, 56.0, 32.0, 34.0, 3.4)
+        drawCapsule(g, 48.0, 56.0, 32.0, 34.0, 3.4)
+        drawCapsule(g, 32.0, 34.0, 32.0, 15.0, 3.4)
+        drawArrowHead(g, 32.0, 8.0, 0.0, -1.0, 13.0, 10.0)
+        assertClassified(BajajProtocol.ARROW_MERGE, g, msg = "Single-Path Symmetric Merge")
+    }
 }
 

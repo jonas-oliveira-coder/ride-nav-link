@@ -137,6 +137,25 @@ class BajajBleManager(
     private var notificationCallActive = false
     private var notificationCallState = BajajProtocol.CALL_NO_CALL
     private var notificationCallerName = ""
+    private var briefRoadAlertActive = false
+    private var briefRoadAlertLabel = ""
+    private val clearBriefRoadAlertRunnable = Runnable {
+        briefRoadAlertActive = false
+        briefRoadAlertLabel = ""
+        syncCallStateToCluster()
+    }
+    private var hasActiveSmartAppAlerts = false
+    private var lastSmartAlertPayload = ""
+    private var lastSmartAlertApp = ""
+    private val settleSmartAlertBlinkRunnable = Runnable {
+        if (!hasActiveSmartAppAlerts) return@Runnable
+        enqueueWrite(CHAR_ALERTS, ByteArray(40), replacePending = true)
+        if (lastSmartAlertPayload.isNotBlank()) {
+            sendMissedCall(lastSmartAlertPayload, lastSmartAlertApp.ifBlank { "Alerta" })
+            lastAlertDispatchSummary = "Notificação ativa (fixo): \"$lastSmartAlertPayload\""
+        }
+        mainHandler.post { onDiagnosticsUpdated?.invoke() }
+    }
     private var lastCallDebugSummary = "Livre"
     private var lastStatusMessage = "Desconectado"
 
@@ -542,7 +561,7 @@ class BajajBleManager(
     private val controlsPollRunnable = object : Runnable {
         override fun run() {
             if (bluetoothGatt != null && isMtuReady) {
-                if (preferences.isClusterControlsEnabled()) {
+                if (preferences.isClusterControlsEnabled() && preferences.getBikeModel().supportsHandlebarControls) {
                     enqueueRead(CHAR_CONTROLS)
                     mainHandler.postDelayed(this, 700)
                 } else {
@@ -974,16 +993,25 @@ class BajajBleManager(
             activeCallEndPulse &&
                 telephonyCallState == TelephonyManager.CALL_STATE_IDLE &&
                 !notificationCallActive -> {
+                mainHandler.removeCallbacks(clearBriefRoadAlertRunnable)
+                briefRoadAlertActive = false
+                briefRoadAlertLabel = ""
                 resolvedState = BajajProtocol.CALL_END
                 resolvedName = ""
                 lastCallDebugSummary = "Chamada encerrada"
             }
             telephonyCallState == TelephonyManager.CALL_STATE_RINGING -> {
+                mainHandler.removeCallbacks(clearBriefRoadAlertRunnable)
+                briefRoadAlertActive = false
+                briefRoadAlertLabel = ""
                 resolvedState = BajajProtocol.CALL_INCOMING
                 resolvedName = pickBestCallerName(telephonyCallerName, notificationCallerName)
                     .ifBlank { "Chamada recebida" }
             }
             telephonyCallState == TelephonyManager.CALL_STATE_OFFHOOK -> {
+                mainHandler.removeCallbacks(clearBriefRoadAlertRunnable)
+                briefRoadAlertActive = false
+                briefRoadAlertLabel = ""
                 resolvedState = if (isOutgoingTelephonyCall && notificationCallState != BajajProtocol.CALL_ACTIVE) {
                     BajajProtocol.CALL_OUTGOING
                 } else {
@@ -993,8 +1021,15 @@ class BajajBleManager(
                     .ifBlank { if (resolvedState == BajajProtocol.CALL_OUTGOING) "Discando..." else "Em ligação" }
             }
             notificationCallActive -> {
+                mainHandler.removeCallbacks(clearBriefRoadAlertRunnable)
+                briefRoadAlertActive = false
+                briefRoadAlertLabel = ""
                 resolvedState = notificationCallState
                 resolvedName = notificationCallerName.ifBlank { "Ligação" }
+            }
+            briefRoadAlertActive && briefRoadAlertLabel.isNotBlank() -> {
+                resolvedState = BajajProtocol.CALL_INCOMING
+                resolvedName = briefRoadAlertLabel
             }
             else -> {
                 resolvedState = BajajProtocol.CALL_NO_CALL
@@ -1252,6 +1287,12 @@ class BajajBleManager(
         isConnectingState = !autoConnect
         currentDeviceAddress = device.address
         currentDeviceName = displayName
+        if (!preferences.hasManualBikeClusterProfile()) {
+            val candidateName = device.name?.takeIf { it.isNotBlank() } ?: displayName
+            BajajBikeModel.inferFromDeviceName(candidateName)?.let { inferred ->
+                preferences.setBikeModel(inferred, manual = false)
+            }
+        }
         resetControlsBaseline()
 
         synchronized(gattQueue) {
@@ -1562,7 +1603,7 @@ class BajajBleManager(
         }
         controlsPollCount++
 
-        if (!preferences.isClusterControlsEnabled()) {
+        if (!preferences.isClusterControlsEnabled() || !preferences.getBikeModel().supportsHandlebarControls) {
             lastCtrlVolume = ctrl.volumeToSet
             lastCtrlCallAccept = ctrl.callAccept
             lastCtrlCallReject = ctrl.callReject
@@ -1847,9 +1888,10 @@ class BajajBleManager(
         }
 
         val now = System.currentTimeMillis()
+        val minWriteIntervalMs = if (out.distanceMeters <= 120) 350L else 650L
         val shouldWriteBle = out.isArrived ||
             out.maneuverCode != lastNavBleSentCode ||
-            (now - lastNavBleWriteMs >= 650L && out.distanceMeters != lastNavBleSentDist)
+            (now - lastNavBleWriteMs >= minWriteIntervalMs && out.distanceMeters != lastNavBleSentDist)
 
         if (shouldWriteBle) {
             lastNavBleWriteMs = now
@@ -2035,12 +2077,61 @@ class BajajBleManager(
     }
 
     fun clearPanelAlerts() {
+        mainHandler.removeCallbacks(settleSmartAlertBlinkRunnable)
+        hasActiveSmartAppAlerts = false
+        lastSmartAlertPayload = ""
+        lastSmartAlertApp = ""
         enqueueWrite(CHAR_ALERTS, ByteArray(40), replacePending = true)
         enqueueWrite(CHAR_CALLS, ByteArray(74), replacePending = true)
         lastAlertDispatchSummary = "Alertas limpos no painel"
         Log.d(TAG, "Limpeza enviada para CHAR_ALERTS e CHAR_CALLS")
         recordDebug("Limpeza enviada ao painel")
         mainHandler.post { onDiagnosticsUpdated?.invoke() }
+    }
+
+    /**
+     * Displays a Google Maps road alert (police, speed camera, crash, construction, etc.)
+     * as a brief simulated incoming-call banner (default 4s) so the rider sees the exact
+     * event name on the cluster screen without interrupting navigation.
+     */
+    fun sendRoadAlertAsBriefCall(eventLabel: String, durationMs: Long = 4000L) {
+        if (telephonyCallState != TelephonyManager.CALL_STATE_IDLE || notificationCallActive) {
+            Log.d(TAG, "Ignorando alerta de via em chamada breve pois há ligação ativa")
+            return
+        }
+        val cleanLabel = BajajProtocol.sanitizeForClusterLcd(cleanForClusterText(eventLabel))
+            .ifBlank { "ALERTA NA VIA" }
+        briefRoadAlertActive = true
+        briefRoadAlertLabel = cleanLabel
+        lastAlertDispatchSummary = "Alerta de via (chamada breve): \"$cleanLabel\""
+        Log.d(TAG, "Exibindo alerta de via como breve chamada (${durationMs}ms): $cleanLabel")
+        syncCallStateToCluster()
+        mainHandler.removeCallbacks(clearBriefRoadAlertRunnable)
+        mainHandler.postDelayed(clearBriefRoadAlertRunnable, durationMs.coerceIn(1500L, 10000L))
+    }
+
+    /**
+     * Smart notification lifecycle:
+     * 1) Blinks icon on cluster when a new notification arrives;
+     * 2) After 6s settles to a steady indicator so it stops blinking while unread;
+     * 3) Automatically clears when all monitored notifications are dismissed (clearSmartAppAlertsIfActive).
+     */
+    fun sendSmartAppAlert(appLabel: String, title: String, text: String) {
+        val payload = formatNotificationPayload(appLabel, title, text)
+        val cleanApp = cleanForClusterText(appLabel).ifBlank { "Alerta" }
+        hasActiveSmartAppAlerts = true
+        lastSmartAlertPayload = payload
+        lastSmartAlertApp = cleanApp
+
+        sendAlertNotification(BajajProtocol.ALERT_WHATSAPP, payload)
+        mainHandler.removeCallbacks(settleSmartAlertBlinkRunnable)
+        mainHandler.postDelayed(settleSmartAlertBlinkRunnable, 6000L)
+    }
+
+    fun clearSmartAppAlertsIfActive() {
+        mainHandler.removeCallbacks(settleSmartAlertBlinkRunnable)
+        if (!hasActiveSmartAppAlerts) return
+        clearPanelAlerts()
     }
 
     fun sendConfiguredAppAlert(

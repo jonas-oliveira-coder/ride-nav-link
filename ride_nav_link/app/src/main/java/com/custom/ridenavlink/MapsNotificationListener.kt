@@ -40,6 +40,8 @@ class MapsNotificationListener : NotificationListenerService() {
 
     private val activeAlertSignatures = LinkedHashMap<String, Pair<Long, String>>()
     private val recentAlertTimestamps = LinkedHashMap<String, Long>()
+    private val recentRoadAlertTimestamps = LinkedHashMap<RoadAlertType, Long>()
+    private val activeMonitoredAlertKeys = LinkedHashSet<String>()
     private val activeCallKeys = LinkedHashSet<String>()
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -478,12 +480,8 @@ class MapsNotificationListener : NotificationListenerService() {
         // Ignore RideNav Link own notifications
         if (pkg == packageName) return
 
-        // Ignore group summary notifications (avoids duplicates and false triggers)
-        if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) {
-            return
-        }
-
         // 1. Intercept real-time calls (Telephony / Samsung InCallUI / Google Dialer / WhatsApp / W4B)
+        // Note: WhatsApp sets FLAG_GROUP_SUMMARY on its real VoIP call notification, so check calls first!
         if (isCallCandidate(pkg, notification)) {
             val callOutcome = extractCallStateAndCaller(notification, extras, pkg, bleManager)
             if (callOutcome != null) {
@@ -503,6 +501,11 @@ class MapsNotificationListener : NotificationListenerService() {
                 )
                 return
             }
+        }
+
+        // Ignore group summary notifications for non-call notifications (avoids duplicates and false triggers)
+        if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) {
+            return
         }
 
         // 2. Intercept Navigation (Google Maps)
@@ -593,6 +596,7 @@ class MapsNotificationListener : NotificationListenerService() {
             val oldest = activeAlertSignatures.keys.firstOrNull()
             if (oldest != null) activeAlertSignatures.remove(oldest)
         }
+        activeMonitoredAlertKeys.add(sbnKey)
 
         val appLabel = resolveAppLabel(pkg)
         dispatchAlertDeduped(contentSig, appLabel, title, text, bleManager)
@@ -676,7 +680,10 @@ class MapsNotificationListener : NotificationListenerService() {
 
         val candidates = mutableListOf<String>()
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            extras.getParcelable("android.callPerson", Person::class.java)
+                ?.name?.toString()?.let { candidates.add(it) }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             @Suppress("DEPRECATION")
             val callPerson = extras.get("android.callPerson") as? Person
             callPerson?.name?.toString()?.let { candidates.add(it) }
@@ -689,13 +696,19 @@ class MapsNotificationListener : NotificationListenerService() {
         extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.let { candidates.add(it) }
         extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.let { candidates.add(it) }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            extras.getParcelableArrayList("android.people.list", Person::class.java)?.forEach { person ->
+                person?.name?.toString()?.let { candidates.add(it) }
+            }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             @Suppress("DEPRECATION")
             val people = extras.getParcelableArrayList<Person>("android.people.list")
             people?.forEach { person ->
                 person?.name?.toString()?.let { candidates.add(it) }
             }
         }
+
+        notification.tickerText?.toString()?.let { candidates.add(it) }
 
         val bestCandidate = candidates
             .map { stripCallPrefix(cleanCandidateText(it)) }
@@ -821,6 +834,19 @@ class MapsNotificationListener : NotificationListenerService() {
             (notification.flags and Notification.FLAG_FOREGROUND_SERVICE) != 0 ||
             notification.category == Notification.CATEGORY_NAVIGATION
 
+        if (getPrefs().isMapsRoadAlertsEnabled()) {
+            GoogleMapsNotificationParser.detectRoadAlert(
+                title = title,
+                text = text,
+                subText = subText,
+                bigText = bigText,
+                textLines = textLines,
+                infoText = infoText
+            )?.let { roadAlert ->
+                dispatchRoadAlertDeduped(roadAlert, bleManager)
+            }
+        }
+
         if (!isMapsRouteActive && subText.isBlank() &&
             GoogleMapsNotificationParser.isAmbientSummaryOnly(title, text, bigText)
         ) {
@@ -848,6 +874,7 @@ class MapsNotificationListener : NotificationListenerService() {
             fallbackRoundaboutExit = if (isMapsRouteActive) lastMapsRoundaboutExit else 0,
             provider = NavProvider.GOOGLE_MAPS,
             roundaboutCounterClockwise = isCounterClockwise,
+            useAngularRoundaboutSpokes = getPrefs().getBikeClusterProfile().usesAngularRoundaboutSpokes,
             iconManeuverCode = iconManeuver?.maneuverCode,
             iconRoundaboutExit = iconManeuver?.roundaboutExit ?: 0,
             iconConfidenceScore = iconManeuver?.confidenceScore ?: 0f
@@ -887,9 +914,9 @@ class MapsNotificationListener : NotificationListenerService() {
         val bleManager = appOrNull()?.bleManager ?: return
 
         val key = sbn.key
-        if (key != null) {
-            activeAlertSignatures.remove(key)
-        }
+        val fallbackKey = key ?: "$pkg:${sbn.id}"
+        activeAlertSignatures.remove(fallbackKey)
+        val wasMonitoredKey = activeMonitoredAlertKeys.remove(fallbackKey)
         val wasTrackedCall = (key != null && activeCallKeys.remove(key)) ||
             (notification.category == Notification.CATEGORY_CALL &&
                 (CALL_PACKAGES.contains(pkg) || pkg.contains("incallui") || pkg.contains("dialer") || pkg.contains("telecom")))
@@ -903,6 +930,14 @@ class MapsNotificationListener : NotificationListenerService() {
                 sourceLabel = ""
             )
             return
+        }
+
+        val prefs = getPrefs()
+        if (wasMonitoredKey || prefs.isPackageSelectedForAlerts(pkg)) {
+            if (!hasActiveMonitoredAppNotifications(prefs)) {
+                activeMonitoredAlertKeys.clear()
+                bleManager.clearSmartAppAlertsIfActive()
+            }
         }
 
         if (pkg != MAPS_PACKAGE) return
@@ -989,6 +1024,39 @@ class MapsNotificationListener : NotificationListenerService() {
         return true
     }
 
+    private fun hasActiveMonitoredAppNotifications(prefs: AppPreferences): Boolean {
+        val selectedPkgs = prefs.getSelectedNotificationPackages()
+        if (selectedPkgs.isEmpty()) return false
+        return try {
+            activeNotifications?.any { active ->
+                val pkg = active.packageName ?: return@any false
+                if (!selectedPkgs.contains(pkg)) return@any false
+                val n = active.notification ?: return@any false
+                if ((n.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return@any false
+                val isOngoing = (n.flags and Notification.FLAG_ONGOING_EVENT) != 0 ||
+                    (n.flags and Notification.FLAG_FOREGROUND_SERVICE) != 0
+                if (isOngoing) return@any false
+                n.category != Notification.CATEGORY_CALL
+            } == true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun dispatchRoadAlertDeduped(
+        roadAlert: ParsedMapsRoadAlert,
+        bleManager: BajajBleManager
+    ) {
+        val now = System.currentTimeMillis()
+        val lastSent = recentRoadAlertTimestamps[roadAlert.type]
+        if (lastSent != null && (now - lastSent) < 45_000L) {
+            return
+        }
+        recentRoadAlertTimestamps[roadAlert.type] = now
+        Log.d(TAG, "Maps road alert -> breve chamada no painel: ${roadAlert.panelMessage} (raw='${roadAlert.rawSnippet}')")
+        bleManager.sendRoadAlertAsBriefCall(roadAlert.panelMessage)
+    }
+
     private fun dispatchAlertDeduped(
         contentSig: String,
         appLabel: String,
@@ -1006,6 +1074,6 @@ class MapsNotificationListener : NotificationListenerService() {
             val oldest = recentAlertTimestamps.keys.firstOrNull()
             if (oldest != null) recentAlertTimestamps.remove(oldest)
         }
-        bleManager.sendConfiguredAppAlert(appLabel, title, text)
+        bleManager.sendSmartAppAlert(appLabel, title, text)
     }
 }

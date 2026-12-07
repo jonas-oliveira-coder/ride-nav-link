@@ -85,6 +85,10 @@ object IconShapeClassifier {
             detectDualToneManeuver(data, fullBox, primaryBox, secondaryBox)?.let { return it }
         }
 
+        // 3B. Single-path symmetric Y-Merge detector (Google Maps maneuver_merge has two bottom legs
+        //     converging into a centered upward arrow with no faded secondary mask)
+        detectSinglePathSymmetricMerge(activeMask, data.width, activeBox)?.let { return it }
+
         // 4. Hybrid 32x32 Template Matching + Geometric Arrow Descriptor classification
         return classifySinglePathArrow(activeMask, data.width, data.height, activeBox)
     }
@@ -591,6 +595,50 @@ object IconShapeClassifier {
             }
         }
 
+        return null
+    }
+
+    private fun detectSinglePathSymmetricMerge(
+        mask: BooleanArray,
+        w: Int,
+        box: BBox
+    ): ShapeClassificationResult? {
+        if (box.width < 8 || box.height < 10) return null
+
+        val topLimit = box.minY + (box.height * 0.30).toInt()
+        val topCx = meanNormXInYRange(mask, w, box, box.minY, topLimit) ?: return null
+        if (abs(topCx - 0.5) > 0.16) return null
+
+        // Upper arrowhead should be centered and narrower than the wide bottom legs
+        val spanAt18 = rowSpanAtFraction(mask, w, box, 0.18)
+        val spanAt85 = rowSpanAtFraction(mask, w, box, 0.85)
+        if (spanAt85 < box.width * 0.65 || spanAt85 <= spanAt18) return null
+
+        // Check bottom 28% for two clearly separated legs with an empty center gap
+        val botStart = box.minY + (box.height * 0.72).toInt()
+        var botLeft = 0
+        var botRight = 0
+        var botCenter = 0
+        for (gy in botStart..box.maxY) {
+            val rowOff = gy * w
+            for (gx in box.minX..box.maxX) {
+                if (!mask[rowOff + gx]) continue
+                when {
+                    gx < box.midX - box.width * 0.14 -> botLeft++
+                    gx > box.midX + box.width * 0.14 -> botRight++
+                    else -> botCenter++
+                }
+            }
+        }
+
+        if (botLeft >= 4 && botRight >= 4 && botCenter <= min(botLeft, botRight) * 0.20) {
+            return ShapeClassificationResult(
+                maneuverCode = BajajProtocol.ARROW_MERGE,
+                confidenceScore = 0.86f,
+                label = "geom:single_path_merge",
+                debugSummary = "bL=$botLeft bR=$botRight bC=$botCenter topCx=${fmt(topCx)}"
+            )
+        }
         return null
     }
 

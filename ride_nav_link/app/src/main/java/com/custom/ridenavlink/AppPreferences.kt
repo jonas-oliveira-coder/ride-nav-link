@@ -1,8 +1,233 @@
-﻿package com.custom.ridenavlink
+package com.custom.ridenavlink
 
 import android.content.Context
 import android.content.SharedPreferences
 import java.util.Locale
+
+enum class BikeClusterProfile(
+    val id: String,
+    val label: String,
+    val models: String,
+    val usesAngularRoundaboutSpokes: Boolean,
+    val supportsFullMediaMetadata: Boolean,
+    val recommendedPermissionsSummary: String
+) {
+    LCD_SEGMENTED_7SPOKE(
+        id = "lcd_segmented_7spoke",
+        label = "Pulsar N160 / N250 / NS160 / NS200 / Freedom 125",
+        models = "LCD Segmentado (inclui N150, NS125, RS200)",
+        usesAngularRoundaboutSpokes = true,
+        supportsFullMediaMetadata = false,
+        recommendedPermissionsSummary = "Bluetooth, Localização, Notificações, Chamadas, SMS"
+    ),
+    DOT_MATRIX_COLOR(
+        id = "dot_matrix_color",
+        label = "Dominar 250 / Dominar 400 / Pulsar NS400Z",
+        models = "LCD Colorido + Dot-Matrix",
+        usesAngularRoundaboutSpokes = false,
+        supportsFullMediaMetadata = true,
+        recommendedPermissionsSummary = "Bluetooth, Localização, Notificações, Chamadas, SMS, Mídia"
+    ),
+    TFT_5INCH(
+        id = "tft_5inch",
+        label = "NS400Z TFT / Dominar 400 TFT / NS200 TFT",
+        models = "TFT Colorido 5\"",
+        usesAngularRoundaboutSpokes = false,
+        supportsFullMediaMetadata = true,
+        recommendedPermissionsSummary = "Bluetooth, Localização, Notificações, Chamadas, SMS, Mídia"
+    );
+
+    companion object {
+        fun fromId(id: String?): BikeClusterProfile {
+            return values().firstOrNull { it.id == id } ?: LCD_SEGMENTED_7SPOKE
+        }
+
+        fun inferFromDeviceName(deviceName: String?): BikeClusterProfile? {
+            if (deviceName.isNullOrBlank()) return null
+            val upper = deviceName.uppercase(Locale.US)
+            return when {
+                upper.contains("NS400") || upper.contains("DOMINAR 400") || upper.contains("DOMINAR 250") -> DOT_MATRIX_COLOR
+                upper.contains("N160") || upper.contains("NS160") || upper.contains("N250") ||
+                    upper.contains("NS200") || upper.contains("N150") || upper.contains("NS125") ||
+                    upper.contains("FREEDOM") || upper.contains("RS200") -> LCD_SEGMENTED_7SPOKE
+                upper.contains("DOMINAR") -> DOT_MATRIX_COLOR
+                else -> null
+            }
+        }
+    }
+}
+
+enum class BajajBikeModel(
+    val id: String,
+    val displayName: String,
+    val clusterProfile: BikeClusterProfile,
+    val supportsHandlebarControls: Boolean,
+    val supportsMusicControls: Boolean
+) {
+    // Dominar
+    DOMINAR_NS160(
+        id = "dominar_ns160",
+        displayName = "Dominar NS160",
+        clusterProfile = BikeClusterProfile.LCD_SEGMENTED_7SPOKE,
+        supportsHandlebarControls = false,
+        supportsMusicControls = false
+    ),
+    DOMINAR_NS200(
+        id = "dominar_ns200",
+        displayName = "Dominar NS200",
+        clusterProfile = BikeClusterProfile.LCD_SEGMENTED_7SPOKE,
+        supportsHandlebarControls = false,
+        supportsMusicControls = false
+    ),
+    DOMINAR_NS200_TFT(
+        id = "dominar_ns200_tft",
+        displayName = "Dominar NS200 (TFT)",
+        clusterProfile = BikeClusterProfile.TFT_5INCH,
+        supportsHandlebarControls = true,
+        supportsMusicControls = true
+    ),
+    DOMINAR_250(
+        id = "dominar_250",
+        displayName = "Dominar 250 (2025+)",
+        clusterProfile = BikeClusterProfile.DOT_MATRIX_COLOR,
+        supportsHandlebarControls = true,
+        supportsMusicControls = true
+    ),
+    DOMINAR_400(
+        id = "dominar_400",
+        displayName = "Dominar 400 (2025+)",
+        clusterProfile = BikeClusterProfile.DOT_MATRIX_COLOR,
+        supportsHandlebarControls = true,
+        supportsMusicControls = true
+    ),
+    DOMINAR_400_TFT(
+        id = "dominar_400_tft",
+        displayName = "Dominar 400 (TFT)",
+        clusterProfile = BikeClusterProfile.TFT_5INCH,
+        supportsHandlebarControls = true,
+        supportsMusicControls = true
+    ),
+    DOMINAR_NS400Z(
+        id = "dominar_ns400z",
+        displayName = "Dominar NS400Z",
+        clusterProfile = BikeClusterProfile.DOT_MATRIX_COLOR,
+        supportsHandlebarControls = true,
+        supportsMusicControls = true
+    ),
+
+    // Pulsar
+    PULSAR_NS125(
+        id = "pulsar_ns125",
+        displayName = "Pulsar NS125",
+        clusterProfile = BikeClusterProfile.LCD_SEGMENTED_7SPOKE,
+        supportsHandlebarControls = false,
+        supportsMusicControls = false
+    ),
+    PULSAR_N150(
+        id = "pulsar_n150",
+        displayName = "Pulsar N150",
+        clusterProfile = BikeClusterProfile.LCD_SEGMENTED_7SPOKE,
+        supportsHandlebarControls = false,
+        supportsMusicControls = false
+    ),
+    PULSAR_N160(
+        id = "pulsar_n160",
+        displayName = "Pulsar N160",
+        clusterProfile = BikeClusterProfile.LCD_SEGMENTED_7SPOKE,
+        supportsHandlebarControls = false,
+        supportsMusicControls = false
+    ),
+    PULSAR_NS160(
+        id = "pulsar_ns160",
+        displayName = "Pulsar NS160",
+        clusterProfile = BikeClusterProfile.LCD_SEGMENTED_7SPOKE,
+        supportsHandlebarControls = false,
+        supportsMusicControls = false
+    ),
+    PULSAR_NS200(
+        id = "pulsar_ns200",
+        displayName = "Pulsar NS200",
+        clusterProfile = BikeClusterProfile.LCD_SEGMENTED_7SPOKE,
+        supportsHandlebarControls = false,
+        supportsMusicControls = false
+    ),
+    PULSAR_NS200_TFT(
+        id = "pulsar_ns200_tft",
+        displayName = "Pulsar NS200 (TFT)",
+        clusterProfile = BikeClusterProfile.TFT_5INCH,
+        supportsHandlebarControls = true,
+        supportsMusicControls = true
+    ),
+    PULSAR_RS200(
+        id = "pulsar_rs200",
+        displayName = "Pulsar RS200",
+        clusterProfile = BikeClusterProfile.LCD_SEGMENTED_7SPOKE,
+        supportsHandlebarControls = false,
+        supportsMusicControls = false
+    ),
+    PULSAR_N250(
+        id = "pulsar_n250",
+        displayName = "Pulsar N250",
+        clusterProfile = BikeClusterProfile.LCD_SEGMENTED_7SPOKE,
+        supportsHandlebarControls = false,
+        supportsMusicControls = false
+    ),
+    PULSAR_NS400Z(
+        id = "pulsar_ns400z",
+        displayName = "Pulsar NS400Z",
+        clusterProfile = BikeClusterProfile.DOT_MATRIX_COLOR,
+        supportsHandlebarControls = true,
+        supportsMusicControls = true
+    ),
+    PULSAR_NS400Z_TFT(
+        id = "pulsar_ns400z_tft",
+        displayName = "Pulsar NS400Z (TFT)",
+        clusterProfile = BikeClusterProfile.TFT_5INCH,
+        supportsHandlebarControls = true,
+        supportsMusicControls = true
+    ),
+
+    // Freedom
+    FREEDOM_125(
+        id = "freedom_125",
+        displayName = "Freedom 125",
+        clusterProfile = BikeClusterProfile.LCD_SEGMENTED_7SPOKE,
+        supportsHandlebarControls = false,
+        supportsMusicControls = false
+    );
+
+    companion object {
+        fun fromId(id: String?): BajajBikeModel {
+            return when (id) {
+                "pulsar_n150_ns125" -> PULSAR_N150
+                "tft_5inch_models" -> DOMINAR_400_TFT
+                else -> values().firstOrNull { it.id == id } ?: DOMINAR_NS160
+            }
+        }
+
+        fun inferFromDeviceName(deviceName: String?): BajajBikeModel? {
+            if (deviceName.isNullOrBlank()) return null
+            val upper = deviceName.uppercase(Locale.US)
+            return when {
+                upper.contains("DOMINAR") && upper.contains("NS400") -> DOMINAR_NS400Z
+                upper.contains("NS400") -> PULSAR_NS400Z
+                upper.contains("PULSAR") && upper.contains("NS160") -> PULSAR_NS160
+                upper.contains("NS160") -> DOMINAR_NS160
+                upper.contains("N160") -> PULSAR_N160
+                upper.contains("PULSAR") && upper.contains("NS200") -> PULSAR_NS200
+                upper.contains("NS200") -> DOMINAR_NS200
+                upper.contains("N250") -> PULSAR_N250
+                upper.contains("NS125") -> PULSAR_NS125
+                upper.contains("N150") -> PULSAR_N150
+                upper.contains("FREEDOM") -> FREEDOM_125
+                upper.contains("RS200") -> PULSAR_RS200
+                upper.contains("250") && upper.contains("DOMINAR") -> DOMINAR_250
+                upper.contains("DOMINAR") -> DOMINAR_400
+                else -> null
+            }
+        }
+    }
+}
 
 enum class PanelAlertMode(
     val id: String,
@@ -70,6 +295,12 @@ class AppPreferences(context: Context) {
         private const val KEY_GPS_ODOMETER_ONLY_CONNECTED = "gps_odometer_only_connected"
         private const val KEY_ODOMETER_CALIBRATION_FACTOR = "odometer_calibration_factor"
         private const val KEY_ROUNDABOUT_COUNTER_CLOCKWISE = "roundabout_counter_clockwise"
+        private const val KEY_MAPS_ROAD_ALERTS_ENABLED = "maps_road_alerts_enabled"
+        private const val KEY_BIKE_CLUSTER_PROFILE = "bike_cluster_profile"
+        private const val KEY_BIKE_CLUSTER_PROFILE_MANUAL = "bike_cluster_profile_manual"
+        private const val KEY_BIKE_MODEL = "bike_model_id"
+        private const val KEY_HIDE_WELCOME_DIALOG = "hide_welcome_dialog"
+        private const val KEY_MAINTENANCE_FEATURES_ENABLED = "maintenance_features_enabled"
         private const val KEY_LAST_NOTIFIED_MILESTONE_KM = "last_notified_milestone_km"
         private const val KEY_LAST_NOTIFIED_TIER = "last_notified_tier"
 
@@ -286,6 +517,46 @@ class AppPreferences(context: Context) {
         prefs.edit().putBoolean(KEY_ROUNDABOUT_COUNTER_CLOCKWISE, counterClockwise).apply()
     }
 
+    fun isMapsRoadAlertsEnabled(): Boolean = prefs.getBoolean(KEY_MAPS_ROAD_ALERTS_ENABLED, true)
+
+    fun setMapsRoadAlertsEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_MAPS_ROAD_ALERTS_ENABLED, enabled).apply()
+    }
+
+    fun getBikeModel(): BajajBikeModel {
+        val rawModel = prefs.getString(KEY_BIKE_MODEL, null)
+        if (!rawModel.isNullOrBlank()) {
+            return BajajBikeModel.fromId(rawModel)
+        }
+        val legacyCluster = prefs.getString(KEY_BIKE_CLUSTER_PROFILE, null)
+        return when (BikeClusterProfile.fromId(legacyCluster)) {
+            BikeClusterProfile.TFT_5INCH -> BajajBikeModel.DOMINAR_400_TFT
+            BikeClusterProfile.DOT_MATRIX_COLOR -> BajajBikeModel.DOMINAR_400
+            BikeClusterProfile.LCD_SEGMENTED_7SPOKE -> BajajBikeModel.DOMINAR_NS160
+        }
+    }
+
+    fun setBikeModel(model: BajajBikeModel, manual: Boolean = true) {
+        prefs.edit()
+            .putString(KEY_BIKE_MODEL, model.id)
+            .putString(KEY_BIKE_CLUSTER_PROFILE, model.clusterProfile.id)
+            .putBoolean(KEY_BIKE_CLUSTER_PROFILE_MANUAL, manual)
+            .apply()
+    }
+
+    fun getBikeClusterProfile(): BikeClusterProfile {
+        return getBikeModel().clusterProfile
+    }
+
+    fun setBikeClusterProfile(profile: BikeClusterProfile, manual: Boolean = true) {
+        prefs.edit()
+            .putString(KEY_BIKE_CLUSTER_PROFILE, profile.id)
+            .putBoolean(KEY_BIKE_CLUSTER_PROFILE_MANUAL, manual)
+            .apply()
+    }
+
+    fun hasManualBikeClusterProfile(): Boolean = prefs.getBoolean(KEY_BIKE_CLUSTER_PROFILE_MANUAL, false)
+
     fun getLastServiceDateMs(): Long = prefs.getLong(KEY_LAST_SERVICE_DATE_MS, 0L)
 
     fun setLastServiceDateMs(ms: Long) {
@@ -340,5 +611,17 @@ class AppPreferences(context: Context) {
             .remove(KEY_LAST_NOTIFIED_MILESTONE_KM)
             .remove(KEY_LAST_NOTIFIED_TIER)
             .apply()
+    }
+
+    fun shouldShowWelcomeDialog(): Boolean = !prefs.getBoolean(KEY_HIDE_WELCOME_DIALOG, false)
+
+    fun setHideWelcomeDialog(hide: Boolean) {
+        prefs.edit().putBoolean(KEY_HIDE_WELCOME_DIALOG, hide).apply()
+    }
+
+    fun isMaintenanceFeaturesEnabled(): Boolean = prefs.getBoolean(KEY_MAINTENANCE_FEATURES_ENABLED, true)
+
+    fun setMaintenanceFeaturesEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_MAINTENANCE_FEATURES_ENABLED, enabled).apply()
     }
 }

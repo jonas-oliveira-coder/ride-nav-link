@@ -1,5 +1,35 @@
 # Changelog
 
+## [2.5.0] - 2026-12-06
+
+### 🇺🇸 English
+- **Bajaj bike model profiles & cluster-aware roundabout logic**:
+  - Individual model selector (Dominar, Pulsar, and Freedom families) with alphabetical ordering and family filter chips.
+  - Adapts roundabout exits to each cluster generation (7-spoke angular LCD vs literal ordinal Dot-Matrix/TFT) and hides handlebar/music controls on incompatible clusters.
+- **Google Maps road incident alerts & smart app notifications**:
+  - Detects Maps road incidents (police, speed camera, crash, stalled vehicle, roadwork, hazard) and displays them on the cluster as a brief 4-second call banner with real-call protection.
+  - Smart notification lifecycle: blinks briefly on arrival, settles steady, and auto-clears when dismissed on the phone.
+- **Final-leg straight-line GPS & WhatsApp call fix**:
+  - Icon-proof final-leg GPS approach (`<= 500 m` distance convergence, faster close-range turn countdown `<= 120 m`, and GPS-only finish if Maps clears its notification early).
+  - Fixed WhatsApp / WhatsApp Business incoming call caller name detection (`FLAG_GROUP_SUMMARY` on VoIP calls + Android 13+ `Person` extraction).
+  - Added `ACCESS_BACKGROUND_LOCATION` ("Allow all the time") prompt, Cockpit warning banner, and 3-state status row.
+- **Material 3 UI & documentation**:
+  - Custom animated Material 3 `M3SwitchView`, cleaned-up Material icons, consolidated Cockpit + Perfil tabs (removed legacy simulator tabs), optional odometer/maintenance toggle, welcome dialog with PIX (copy-only) & Ko-fi support, and new docs under `docs/`.
+
+### 🇧🇷 Português (BR)
+- **Perfis de modelos Bajaj e rotatórias por painel**:
+  - Seletor individual de modelos (Dominar, Pulsar e Freedom) em ordem alfabética com filtros por família.
+  - Adapta saídas de rotatória para cada geração de painel (LCD segmentado 7 pontas vs Dot-Matrix/TFT ordinal) e exibe controles de guidão apenas em motos compatíveis.
+- **Alertas de via do Google Maps e notificações inteligentes**:
+  - Detecta polícia, radar, acidente, veículo parado, obra e perigo na via e exibe como chamada rápida de 4 s no painel (sem interromper ligações reais).
+  - Notificações inteligentes: piscam ao chegar, estabilizam e apagam automaticamente quando limpas no celular.
+- **Reta final por GPS e correção de chamadas do WhatsApp**:
+  - Aproximação final à prova de troca de ícone (convergência de distância `<= 500 m`, contagem rápida abaixo de `120 m` e chegada automática via GPS mesmo se o Maps limpar a notificação antes).
+  - Corrigida a exibição do nome do contato em ligações do WhatsApp / WhatsApp Business (`FLAG_GROUP_SUMMARY` em chamadas VoIP + leitura de `Person` no Android 13+).
+  - Suporte a localização "Permitir o tempo todo" com aviso automático, banner no Cockpit e status em 3 níveis.
+- **Interface Material 3 e documentação**:
+  - Novo switch Material 3 animado (`M3SwitchView`), ícones revisados, abas consolidadas (Cockpit e Perfil), opção para desativar odômetro/revisões, tela de boas-vindas com PIX (cópia direta) e Ko-fi, e documentação em `docs/`.
+
 ## [2.4.4] - 2026-11-27
 
 ### 🇺🇸 English

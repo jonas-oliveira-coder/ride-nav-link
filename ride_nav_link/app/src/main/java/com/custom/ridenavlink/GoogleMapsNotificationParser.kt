@@ -39,6 +39,26 @@ data class ParsedMapsNavigation(
     val isApproachingDestination: Boolean = false
 )
 
+enum class RoadAlertType {
+    POLICE,
+    SPEED_CAMERA,
+    CRASH,
+    CONSTRUCTION,
+    LANE_CLOSURE,
+    ROAD_CLOSURE,
+    STALLED_VEHICLE,
+    OBJECT_ON_ROAD,
+    FLOOD,
+    FOG,
+    SLOWDOWN
+}
+
+data class ParsedMapsRoadAlert(
+    val type: RoadAlertType,
+    val panelMessage: String,
+    val rawSnippet: String
+)
+
 data class ParsedSubTextInfo(
     val totalDistanceMeters: Int?,
     val etaSeconds: Int,
@@ -190,6 +210,162 @@ object GoogleMapsNotificationParser {
             detectSolidManeuver(combined) == null
     }
 
+    /**
+     * Detects road hazards, police/speed traps, speed cameras, crashes, construction,
+     * and closures reported in Google Maps notifications (EN + PT-BR strings extracted from APK).
+     * Requires incident context when matching words that can appear in street names (e.g. "Av. Polícia Militar").
+     */
+    fun detectRoadAlert(
+        title: String,
+        text: String,
+        subText: String = "",
+        bigText: String = "",
+        textLines: List<String> = emptyList(),
+        infoText: String = ""
+    ): ParsedMapsRoadAlert? {
+        val rawCombined = listOf(title, text, bigText, subText, infoText)
+            .plus(textLines)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .joinToString(" • ")
+        if (rawCombined.isBlank()) return null
+
+        val norm = normalizeForMatch(rawCombined)
+        val hasIncidentContext =
+            norm.contains("a frente") ||
+                norm.contains("ahead") ||
+                norm.contains("por perto") ||
+                norm.contains("nearby") ||
+                norm.contains("reportad") ||
+                norm.contains("reported") ||
+                norm.contains("ainda esta") ||
+                norm.contains("ainda ha") ||
+                norm.contains("still there") ||
+                norm.contains("still closed") ||
+                norm.contains("still flooded") ||
+                norm.contains("no local") ||
+                norm.contains("na via") ||
+                norm.contains("on road") ||
+                norm.contains("nos proximos") ||
+                norm.contains("for next") ||
+                norm.contains("radar") ||
+                norm.contains("speed trap") ||
+                norm.contains("speed camera") ||
+                norm.contains("high vigilance") ||
+                norm.contains("muitos radares") ||
+                norm.contains("transito intenso") ||
+                norm.contains("heavy traffic") ||
+                norm.contains("evitar via") ||
+                norm.contains("avoid road closure") ||
+                "\\bem\\s+\\d+".toRegex().containsMatchIn(norm) ||
+                "\\bin\\s+\\d+".toRegex().containsMatchIn(norm)
+
+        // Exclude plain street-name prefixes when no explicit incident context is present
+        val looksLikeStreetReference =
+            "\\b(?:rua|av|avenida|alameda|travessa|tv|rodovia|estrada|praca|viela|largo|st|street|ave|avenue|rd|road|blvd)\\b"
+                .toRegex()
+                .containsMatchIn(norm)
+
+        fun build(type: RoadAlertType, msg: String) = ParsedMapsRoadAlert(
+            type = type,
+            panelMessage = msg,
+            rawSnippet = rawCombined.take(80)
+        )
+
+        // 1. Speed Camera / Mobile Speed Camera / Speed Trap
+        if (norm.contains("radar de velocidade") ||
+            norm.contains("radar movel") ||
+            norm.contains("mobile speed camera") ||
+            norm.contains("speed camera") ||
+            norm.contains("speed trap") ||
+            norm.contains("area com muitos radares") ||
+            norm.contains("high vigilance zone") ||
+            (norm.contains("radar") && (hasIncidentContext || !looksLikeStreetReference))
+        ) {
+            return build(RoadAlertType.SPEED_CAMERA, "RADAR A FRENTE")
+        }
+
+        // 2. Police presence
+        if (norm.contains("policia ainda") ||
+            norm.contains("policia reportada") ||
+            norm.contains("policia a frente") ||
+            norm.contains("policia por perto") ||
+            norm.contains("police ahead") ||
+            norm.contains("police reported") ||
+            norm.contains("police nearby") ||
+            norm.contains("police still there") ||
+            ("\\b(?:policia|police)\\b".toRegex().containsMatchIn(norm) && hasIncidentContext && !looksLikeStreetReference)
+        ) {
+            return build(RoadAlertType.POLICE, "POLICIA A FRENTE")
+        }
+
+        // 3. Crash / Accident
+        if (norm.contains("acidente") || "\\bcrash\\b".toRegex().containsMatchIn(norm)) {
+            if (hasIncidentContext || !looksLikeStreetReference) {
+                return build(RoadAlertType.CRASH, "ACIDENTE A FRENTE")
+            }
+        }
+
+        // 4. Road closure / Lane closure
+        if (norm.contains("via interditada") ||
+            norm.contains("via fechada") ||
+            norm.contains("road closure") ||
+            norm.contains("road closed")
+        ) {
+            return build(RoadAlertType.ROAD_CLOSURE, "VIA INTERDITADA")
+        }
+        if (norm.contains("faixa interditada") ||
+            norm.contains("faixa fechada") ||
+            norm.contains("lane closure") ||
+            norm.contains("lane still closed")
+        ) {
+            return build(RoadAlertType.LANE_CLOSURE, "FAIXA INTERDITADA")
+        }
+
+        // 5. Construction / Roadwork
+        if (norm.contains("obras no local") ||
+            norm.contains("obra a frente") ||
+            norm.contains("obra por perto") ||
+            norm.contains("construction") ||
+            norm.contains("roadwork") ||
+            ("\\bobra\\b".toRegex().containsMatchIn(norm) && hasIncidentContext && !looksLikeStreetReference)
+        ) {
+            return build(RoadAlertType.CONSTRUCTION, "OBRAS A FRENTE")
+        }
+
+        // 6. Stalled vehicle
+        if (norm.contains("veiculo parado") || norm.contains("stalled vehicle")) {
+            return build(RoadAlertType.STALLED_VEHICLE, "VEICULO PARADO")
+        }
+
+        // 7. Object on road
+        if (norm.contains("objeto na via") ||
+            norm.contains("objeto na pista") ||
+            norm.contains("objeto no local") ||
+            norm.contains("object on road") ||
+            norm.contains("object still there")
+        ) {
+            return build(RoadAlertType.OBJECT_ON_ROAD, "OBJETO NA PISTA")
+        }
+
+        // 8. Flood / Fog / Heavy traffic
+        if (norm.contains("via alagada") || norm.contains("flooded road") || norm.contains("waterlogged")) {
+            return build(RoadAlertType.FLOOD, "VIA ALAGADA")
+        }
+        if (norm.contains("visibilidade continua baixa") ||
+            norm.contains("visibility still low") ||
+            norm.contains("neblina reportada") ||
+            norm.contains("fog reported")
+        ) {
+            return build(RoadAlertType.FOG, "NEBLINA NA VIA")
+        }
+        if (norm.contains("transito intenso") || norm.contains("heavy traffic")) {
+            return build(RoadAlertType.SLOWDOWN, "TRANSITO INTENSO")
+        }
+
+        return null
+    }
+
     private fun mergeSubTextFallback(
         primary: ParsedSubTextInfo,
         bigText: String,
@@ -251,6 +427,7 @@ object GoogleMapsNotificationParser {
         fallbackRoundaboutExit: Int = 0,
         provider: NavProvider = NavProvider.GOOGLE_MAPS,
         roundaboutCounterClockwise: Boolean = true,
+        useAngularRoundaboutSpokes: Boolean = true,
         iconManeuverCode: Byte? = null,
         iconRoundaboutExit: Int = 0,
         iconConfidenceScore: Float = 0f
@@ -380,17 +557,24 @@ object GoogleMapsNotificationParser {
                 ?: 0
         }
 
+        val distanceConvergedToEnd = !isExplicitTurnText &&
+            parsedTurnDist != null &&
+            subInfo.totalDistanceMeters != null &&
+            parsedTurnDist > 0 &&
+            subInfo.totalDistanceMeters in 1..500 &&
+            kotlin.math.abs(subInfo.totalDistanceMeters - parsedTurnDist) <= 25
         val isApproachingDestination = !isExplicitArrival &&
             (detectedManeuver == BajajProtocol.ARROW_DESTINATION_SOLID ||
                 iconIsDestination ||
-                textManeuver == BajajProtocol.ARROW_DESTINATION_SOLID)
+                textManeuver == BajajProtocol.ARROW_DESTINATION_SOLID ||
+                distanceConvergedToEnd)
 
         val resolvedSolidManeuver = when {
             isExplicitArrival -> BajajProtocol.ARROW_DESTINATION_SOLID
             isApproachingDestination -> {
                 // Show straight arrow while approaching final destination;
-                // switch to blinking arrival icon once within final arrival threshold (<= 40m) or on arrival.
-                if (resolvedTurnDist > 40) {
+                // switch to destination icon once within final arrival threshold (<= 45m) or on arrival.
+                if (resolvedTurnDist > 45) {
                     BajajProtocol.ARROW_STRAIGHT_SOLID
                 } else {
                     BajajProtocol.ARROW_DESTINATION_SOLID
@@ -439,22 +623,33 @@ object GoogleMapsNotificationParser {
             resolvedSolidManeuver == BajajProtocol.ARROW_ROUNDABOUT_LEFT_SOLID
 
         val resolvedRoundaboutExit = if (isRoundabout) {
-            // Prioritize the geometric exit spoke (1..7) extracted from the Maps notification icon,
-            // because the Bajaj cluster LCD uses 1..7 as 45° angular positions around the ring (4 = straight),
-            // and the icon works identically across all languages.
             val primaryExit = parseRoundaboutExit(maneuverSourceNorm, inferIfMissing = false)
             val explicitOrdinal = if (primaryExit in 1..7) {
                 primaryExit
             } else {
                 parseRoundaboutExit(normalizeForMatch(cleanSubText), inferIfMissing = false)
             }
-            when {
-                iconRoundaboutExit in 1..7 -> iconRoundaboutExit
-                explicitOrdinal in 1..7 -> mapOrdinalExitToClusterSpoke(explicitOrdinal)
-                fallbackSolidManeuver == resolvedSolidManeuver && fallbackRoundaboutExit in 1..7 -> fallbackRoundaboutExit
-                else -> {
-                    val inferred = parseRoundaboutExit(maneuverSourceNorm, inferIfMissing = true)
-                    if (inferred in 1..7) inferred else 4
+            if (useAngularRoundaboutSpokes) {
+                // Gen 1 Segmented LCD (NS160/N160/N250): 1..7 represent 45° angular positions (4 = straight)
+                when {
+                    iconRoundaboutExit in 1..7 -> iconRoundaboutExit
+                    explicitOrdinal in 1..7 -> mapOrdinalExitToClusterSpoke(explicitOrdinal)
+                    fallbackSolidManeuver == resolvedSolidManeuver && fallbackRoundaboutExit in 1..7 -> fallbackRoundaboutExit
+                    else -> {
+                        val inferred = parseRoundaboutExit(maneuverSourceNorm, inferIfMissing = true)
+                        if (inferred in 1..7) inferred else 4
+                    }
+                }
+            } else {
+                // Gen 2 Dot-Matrix / Gen 3 TFT (Dominar / NS400Z): literal ordinal exit number (1 = 1st exit)
+                when {
+                    explicitOrdinal in 1..7 -> explicitOrdinal
+                    iconRoundaboutExit in 1..7 -> mapClusterSpokeToOrdinalExit(iconRoundaboutExit)
+                    fallbackSolidManeuver == resolvedSolidManeuver && fallbackRoundaboutExit in 1..7 -> fallbackRoundaboutExit
+                    else -> {
+                        val inferred = parseRoundaboutExit(maneuverSourceNorm, inferIfMissing = true)
+                        mapClusterSpokeToOrdinalExit(if (inferred in 1..7) inferred else 4)
+                    }
                 }
             }
         } else {
@@ -728,6 +923,16 @@ object GoogleMapsNotificationParser {
             3 -> 6
             in 4..7 -> 7
             else -> 4
+        }
+    }
+
+    fun mapClusterSpokeToOrdinalExit(spoke: Int): Int {
+        return when (spoke) {
+            1, 2 -> 1
+            3, 4 -> 2
+            5, 6 -> 3
+            7 -> 4
+            else -> 1
         }
     }
 
