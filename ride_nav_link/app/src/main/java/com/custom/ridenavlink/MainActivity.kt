@@ -225,14 +225,6 @@ class MainActivity : Activity() {
     private lateinit var recSmsAndControlsIcon: ImageView
     private lateinit var recLocationStatusText: TextView
     private lateinit var recLocationIcon: ImageView
-    private lateinit var diagListenerText: TextView
-    private lateinit var diagMapsText: TextView
-    private lateinit var diagMusicText: TextView
-    private lateinit var diagHeadsetVolText: TextView
-    private lateinit var diagCallText: TextView
-    private lateinit var diagAlertText: TextView
-    private lateinit var diagControlsText: TextView
-    private lateinit var diagBleText: TextView
 
     private val navTabLabels = mutableListOf<TextView>()
     private val navTabPills = mutableListOf<LinearLayout>()
@@ -4662,18 +4654,6 @@ class MainActivity : Activity() {
                 autoSmsRejectSwitch.isChecked = preferences.isAutoSmsOnRejectEnabled()
             }
         }
-
-        if (::diagListenerText.isInitialized) {
-            diagListenerText.text = "Leitura de notificações: ${if (listenerEnabled) (if (listenerBound) "Ativa e conectada" else "Ativa nas configurações") else "Desativada"}"
-            diagMapsText.text = "Navegação: ${bleManager.getLastMapsCaptureSummary()}"
-            diagMusicText.text = "Música: ${bleManager.getMusicSummary()}"
-            val hsText = if (bleManager.getHeadsetConnected()) "Fone conectado" else "Fone desconectado"
-            diagHeadsetVolText.text = "Áudio e fone: Volume ${bleManager.getVolumeLevel()}/10 • $hsText"
-            diagCallText.text = "Chamadas: ${bleManager.getLastCallDebugSummary()}"
-            diagAlertText.text = "Último alerta: ${bleManager.getLastAlertDispatchSummary()}"
-            diagControlsText.text = "Comandos do guidão: ${bleManager.getLastControlDebugSummary()}"
-            diagBleText.text = "Conexão com o painel: ${bleManager.getLastBleDebugEvent()}"
-        }
     }
 
     private fun createSegmentedChoiceChip(
@@ -5394,58 +5374,6 @@ class MainActivity : Activity() {
 
         // Support & Donation Section (Material 3 Card)
         buildDonationSection(parent)
-
-        // Diagnóstico ao vivo (somente leitura)
-        addSectionHeader(parent, "Diagnóstico ao vivo")
-        val diagBox = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(14))
-            background = M3Theme.roundedSurface(scheme.surfaceContainerLow, dp(16).toFloat())
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-        }
-        diagListenerText = TextView(this).apply {
-            M3Theme.applyType(this, 12f, bold = false, color = scheme.onSurfaceVariant)
-            setPadding(0, 0, 0, dp(4))
-        }
-        diagMapsText = TextView(this).apply {
-            M3Theme.applyType(this, 12f, bold = false, color = scheme.onSurfaceVariant)
-            setPadding(0, 0, 0, dp(4))
-        }
-        diagMusicText = TextView(this).apply {
-            M3Theme.applyType(this, 12f, bold = false, color = scheme.onSurfaceVariant)
-            setPadding(0, 0, 0, dp(4))
-        }
-        diagHeadsetVolText = TextView(this).apply {
-            M3Theme.applyType(this, 12f, bold = false, color = scheme.onSurfaceVariant)
-            setPadding(0, 0, 0, dp(4))
-        }
-        diagCallText = TextView(this).apply {
-            M3Theme.applyType(this, 12f, bold = false, color = scheme.onSurfaceVariant)
-            setPadding(0, 0, 0, dp(4))
-        }
-        diagAlertText = TextView(this).apply {
-            M3Theme.applyType(this, 12f, bold = false, color = scheme.onSurfaceVariant)
-            setPadding(0, 0, 0, dp(4))
-        }
-        diagControlsText = TextView(this).apply {
-            M3Theme.applyType(this, 12f, bold = false, color = scheme.onSurfaceVariant)
-            setPadding(0, 0, 0, dp(4))
-        }
-        diagBleText = TextView(this).apply {
-            M3Theme.applyType(this, 12f, bold = false, color = scheme.onSurfaceVariant)
-        }
-        diagBox.addView(diagListenerText)
-        diagBox.addView(diagMapsText)
-        diagBox.addView(diagMusicText)
-        diagBox.addView(diagHeadsetVolText)
-        diagBox.addView(diagCallText)
-        diagBox.addView(diagAlertText)
-        diagBox.addView(diagControlsText)
-        diagBox.addView(diagBleText)
-        parent.addView(diagBox)
     }
 
     private fun openDebugLogsDialog() {
