@@ -19,12 +19,25 @@ data class ParsedIconManeuver(
     val roundaboutExit: Int = 0,
     val isRoundabout: Boolean = false,
     val confidence: String = "none",
-    val confidenceScore: Float = 0f
+    val confidenceScore: Float = 0f,
+    val source: String = "none"
 )
 
 object GoogleMapsIconParser {
 
     private const val TAG = "MapsIconParser"
+
+    private fun getParcelableIcon(extras: Bundle, key: String): Icon? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return null
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                extras.getParcelable(key, Icon::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                extras.getParcelable<android.os.Parcelable>(key) as? Icon
+            }
+        }.getOrNull()
+    }
 
     fun extractManeuverFromNotification(
         notification: Notification,
@@ -35,20 +48,32 @@ object GoogleMapsIconParser {
         val smallIcon: Icon? = notification.smallIcon
         val largeIcon: Icon? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             notification.getLargeIcon()
-                ?: extras.getParcelable(Notification.EXTRA_LARGE_ICON_BIG)
-                ?: extras.getParcelable("android.largeIcon")
+                ?: getParcelableIcon(extras, Notification.EXTRA_LARGE_ICON_BIG)
+                ?: getParcelableIcon(extras, Notification.EXTRA_LARGE_ICON)
+                ?: getParcelableIcon(extras, "android.largeIcon")
         } else null
 
-        // 1. Decode via icon resource name (largeIcon first, as smallIcon is often generic app logo)
-        for (icon in listOfNotNull(largeIcon, smallIcon)) {
-            parseResourceName(icon, context, counterClockwise)?.let { parsed ->
-                Log.d(TAG, "Mapeado por recurso: code=${parsed.maneuverCode} exit=${parsed.roundaboutExit} info=${parsed.confidence}")
+        // 1. Decode via icon resource name (largeIcon first, then smallIcon only if explicit maneuver name)
+        if (largeIcon != null) {
+            parseResourceName(largeIcon, context, counterClockwise, requireExplicitManeuverName = false)?.let { parsed ->
+                Log.d(TAG, "Mapeado por recurso (large): code=${parsed.maneuverCode} exit=${parsed.roundaboutExit} info=${parsed.confidence}")
+                return parsed
+            }
+        }
+        if (smallIcon != null) {
+            parseResourceName(smallIcon, context, counterClockwise, requireExplicitManeuverName = true)?.let { parsed ->
+                Log.d(TAG, "Mapeado por recurso (small): code=${parsed.maneuverCode} exit=${parsed.roundaboutExit} info=${parsed.confidence}")
                 return parsed
             }
         }
 
         // 2. Visual bitmap analysis (arrow geometry, roundabout ring, and exit angle)
         val largeBitmap: Bitmap? = extractBitmapFromNotification(notification, extras, context)
+            ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && smallIcon?.type == Icon.TYPE_BITMAP) {
+                extractBitmapFromIcon(smallIcon, context)
+            } else {
+                null
+            }
 
         if (largeBitmap != null) {
             parseBitmapShape(largeBitmap, counterClockwise)?.let { parsed ->
@@ -63,7 +88,8 @@ object GoogleMapsIconParser {
     private fun parseResourceName(
         icon: Icon,
         context: Context,
-        counterClockwise: Boolean
+        counterClockwise: Boolean,
+        requireExplicitManeuverName: Boolean = false
     ): ParsedIconManeuver? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return null
         if (icon.type != Icon.TYPE_RESOURCE) return null
@@ -76,6 +102,20 @@ object GoogleMapsIconParser {
             val res = context.packageManager.getResourcesForApplication(resPackage)
             res.getResourceEntryName(resId).lowercase(Locale.US)
         }.getOrNull() ?: return null
+
+        if (requireExplicitManeuverName) {
+            val looksLikeManeuverRes = entryName.contains("maneuver") ||
+                entryName.contains("da_turn") ||
+                entryName.contains("ic_turn") ||
+                entryName.contains("roundabout") ||
+                entryName.contains("uturn") ||
+                entryName.contains("u_turn") ||
+                entryName.contains("off_ramp") ||
+                entryName.contains("on_ramp") ||
+                entryName.contains("fork_") ||
+                entryName.contains("merge")
+            if (!looksLikeManeuverRes) return null
+        }
 
         Log.d(TAG, "Resource entry name: $entryName")
 
@@ -109,7 +149,8 @@ object GoogleMapsIconParser {
                 roundaboutExit = exit,
                 isRoundabout = true,
                 confidence = "res:$entryName",
-                confidenceScore = 1.0f
+                confidenceScore = 1.0f,
+                source = "res:$entryName"
             )
         }
 
@@ -124,24 +165,29 @@ object GoogleMapsIconParser {
             entryName.contains("slight_right") -> BajajProtocol.ARROW_SLIGHT_RIGHT_SOLID
             entryName.contains("keep_right") -> BajajProtocol.ARROW_KEEP_RIGHT_SOLID
             entryName.contains("fork_right") -> BajajProtocol.ARROW_FORK_RIGHT_SOLID
-            entryName.contains("ramp_right") || (isRamp && entryName.contains("right")) -> BajajProtocol.ARROW_RAMP_RIGHT_SOLID
+            entryName.contains("merge") -> BajajProtocol.ARROW_MERGE
+            entryName.contains("generic_exit_right") || entryName.contains("ramp_right") || (isRamp && entryName.contains("right")) -> BajajProtocol.ARROW_RAMP_RIGHT_SOLID
             entryName.contains("turn_right") || entryName.contains("right_turn") || entryName.contains("right") -> BajajProtocol.ARROW_RIGHT_SOLID
             entryName.contains("sharp_left") || entryName.contains("sharp_left_turn") -> BajajProtocol.ARROW_SHARP_LEFT_SOLID
             entryName.contains("slight_left") -> BajajProtocol.ARROW_SLIGHT_LEFT_SOLID
             entryName.contains("keep_left") -> BajajProtocol.ARROW_KEEP_LEFT_SOLID
             entryName.contains("fork_left") -> BajajProtocol.ARROW_FORK_LEFT_SOLID
-            entryName.contains("ramp_left") || (isRamp && entryName.contains("left")) -> BajajProtocol.ARROW_RAMP_LEFT_SOLID
+            entryName.contains("generic_exit_left") || entryName.contains("ramp_left") || (isRamp && entryName.contains("left")) -> BajajProtocol.ARROW_RAMP_LEFT_SOLID
             entryName.contains("turn_left") || entryName.contains("left_turn") || entryName.contains("left") -> BajajProtocol.ARROW_LEFT_SOLID
             entryName.contains("fork") -> BajajProtocol.ARROW_FORK_RIGHT_SOLID
             entryName.contains("ramp") -> BajajProtocol.ARROW_RAMP_RIGHT_SOLID
-            entryName.contains("merge") -> BajajProtocol.ARROW_MERGE
             entryName.contains("straight") || entryName.contains("forward") || entryName.contains("continue") ||
                 entryName.contains("depart") || entryName.contains("name_change") -> BajajProtocol.ARROW_STRAIGHT_SOLID
             else -> null
         }
 
         return if (code != null) {
-            ParsedIconManeuver(maneuverCode = code, confidence = "res:$entryName", confidenceScore = 1.0f)
+            ParsedIconManeuver(
+                maneuverCode = code,
+                confidence = "res:$entryName",
+                confidenceScore = 1.0f,
+                source = "res:$entryName"
+            )
         } else null
     }
 
@@ -153,36 +199,78 @@ object GoogleMapsIconParser {
         val largeIcon = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             notification.getLargeIcon()
         } else null
-        val smallIcon = notification.smallIcon
 
         // Attempt to fetch as Bitmap with protection against ClassCastException (on Android 10+ extras may hold Icon)
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                val bmp = extras.getParcelable(Notification.EXTRA_LARGE_ICON, Bitmap::class.java)
-                    ?: extras.getParcelable("android.largeIcon", Bitmap::class.java)
-                if (bmp != null) return bmp
-
-                val ic = extras.getParcelable(Notification.EXTRA_LARGE_ICON, Icon::class.java)
-                    ?: extras.getParcelable("android.largeIcon", Icon::class.java)
-                if (ic != null) {
-                    val bmpFromIcon = extractBitmapFromIcon(ic, context)
-                    if (bmpFromIcon != null) return bmpFromIcon
+        val keys = listOf(Notification.EXTRA_LARGE_ICON_BIG, Notification.EXTRA_LARGE_ICON, "android.largeIcon")
+        for (key in keys) {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    extras.getParcelable(key, Bitmap::class.java)?.let { return it }
+                    extras.getParcelable(key, Icon::class.java)?.let { ic ->
+                        extractBitmapFromIcon(ic, context)?.let { return it }
+                    }
+                } else {
+                    @Suppress("DEPRECATION")
+                    val parcelable = extras.getParcelable<android.os.Parcelable>(key)
+                    if (parcelable is Bitmap) return parcelable
+                    if (parcelable is Icon) {
+                        extractBitmapFromIcon(parcelable, context)?.let { return it }
+                    }
                 }
-            } else {
-                @Suppress("DEPRECATION")
-                val parcelable = extras.getParcelable<android.os.Parcelable>(Notification.EXTRA_LARGE_ICON)
-                    ?: extras.getParcelable<android.os.Parcelable>("android.largeIcon")
-                if (parcelable is Bitmap) return parcelable
-                if (parcelable is Icon) {
-                    val bmpFromIcon = extractBitmapFromIcon(parcelable, context)
-                    if (bmpFromIcon != null) return bmpFromIcon
-                }
+            } catch (_: Exception) {
             }
-        } catch (_: Exception) {
-            // Ignore notification extras cast failures
         }
 
-        return extractBitmapFromIcon(largeIcon, context) ?: extractBitmapFromIcon(smallIcon, context)
+        extractBitmapFromIcon(largeIcon, context)?.let { return it }
+        return extractManeuverBitmapFromRemoteViews(notification, context)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun extractManeuverBitmapFromRemoteViews(notification: Notification, context: Context): Bitmap? {
+        val viewsList = listOfNotNull(notification.bigContentView, notification.contentView)
+        if (viewsList.isEmpty()) return null
+        val targetContext = runCatching {
+            context.createPackageContext("com.google.android.apps.maps", Context.CONTEXT_IGNORE_SECURITY)
+        }.getOrElse { context }
+        val dummyParent = android.widget.FrameLayout(context)
+
+        fun findBestBitmap(v: android.view.View): Bitmap? {
+            if (v is android.widget.ImageView) {
+                val drawable = v.drawable
+                if (drawable != null) {
+                    val w = drawable.intrinsicWidth
+                    val h = drawable.intrinsicHeight
+                    if (w in 24..256 && h in 24..256 && kotlin.math.abs(w - h) <= maxOf(w, h) / 2) {
+                        val bmp = if (drawable is BitmapDrawable && drawable.bitmap != null) {
+                            drawable.bitmap
+                        } else {
+                            runCatching {
+                                val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                                val c = Canvas(b)
+                                drawable.setBounds(0, 0, w, h)
+                                drawable.draw(c)
+                                b
+                            }.getOrNull()
+                        }
+                        if (bmp != null) return bmp
+                    }
+                }
+            } else if (v is android.view.ViewGroup) {
+                for (i in 0 until v.childCount) {
+                    findBestBitmap(v.getChildAt(i))?.let { return it }
+                }
+            }
+            return null
+        }
+
+        for (rv in viewsList) {
+            val found = runCatching {
+                val inflated = rv.apply(targetContext, dummyParent)
+                findBestBitmap(inflated)
+            }.getOrNull()
+            if (found != null) return found
+        }
+        return null
     }
 
     private fun extractBitmapFromIcon(icon: Icon?, context: Context): Bitmap? {
@@ -209,138 +297,235 @@ object GoogleMapsIconParser {
         bitmap: Bitmap,
         counterClockwise: Boolean
     ): ParsedIconManeuver? {
-        val w = bitmap.width
-        val h = bitmap.height
-        if (w < 8 || h < 8) return null
-
-        val step = when {
-            w > 192 -> 3
-            w > 96 -> 2
-            else -> 1
+        if (bitmap.isRecycled) return null
+        var swCopy: Bitmap? = null
+        val safeBmp = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && bitmap.config == Bitmap.Config.HARDWARE) {
+                swCopy = bitmap.copy(Bitmap.Config.ARGB_8888, false)
+                swCopy ?: return null
+            } else {
+                bitmap
+            }
+        } catch (t: Throwable) {
+            DebugLogManager.logError("ICON", "HARDWARE bitmap copy failed", t)
+            return null
         }
 
-        val gridW = (w + step - 1) / step
-        val gridH = (h + step - 1) / step
-        val alphaMask = BooleanArray(gridW * gridH)
-        val primaryAlphaMask = BooleanArray(gridW * gridH)
-        val secondaryAlphaMask = BooleanArray(gridW * gridH)
-        var alphaCount = 0
-        var primaryAlphaCount = 0
-        var totalSampled = 0
+        try {
+            val w = safeBmp.width
+            val h = safeBmp.height
+            if (w < 8 || h < 8) return null
 
-        for (gy in 0 until gridH) {
-            val y = gy * step
-            for (gx in 0 until gridW) {
-                val x = gx * step
-                totalSampled++
-                val pixel = bitmap.getPixel(x, y)
-                val alpha = (pixel ushr 24) and 0xFF
-                val idx = gy * gridW + gx
-                if (alpha >= 35) {
-                    alphaMask[idx] = true
-                    alphaCount++
-                    if (alpha >= 165) {
-                        primaryAlphaMask[idx] = true
-                        primaryAlphaCount++
-                    } else {
-                        secondaryAlphaMask[idx] = true
+            val step = when {
+                w > 192 -> 3
+                w > 96 -> 2
+                else -> 1
+            }
+
+            val gridW = (w + step - 1) / step
+            val gridH = (h + step - 1) / step
+            val alphaMask = BooleanArray(gridW * gridH)
+            val primaryAlphaMask = BooleanArray(gridW * gridH)
+            val rawSecondaryAlphaMask = BooleanArray(gridW * gridH)
+            var alphaCount = 0
+            var primaryAlphaCount = 0
+            var totalSampled = 0
+
+            for (gy in 0 until gridH) {
+                val y = gy * step
+                for (gx in 0 until gridW) {
+                    val x = gx * step
+                    totalSampled++
+                    val pixel = safeBmp.getPixel(x, y)
+                    val alpha = (pixel ushr 24) and 0xFF
+                    val idx = gy * gridW + gx
+                    if (alpha >= 35) {
+                        alphaMask[idx] = true
+                        alphaCount++
+                        if (alpha >= 165) {
+                            primaryAlphaMask[idx] = true
+                            primaryAlphaCount++
+                        } else {
+                            rawSecondaryAlphaMask[idx] = true
+                        }
                     }
                 }
             }
+
+            if (alphaCount < 15) return null
+
+            // Extract dual-tone masks:
+            // - primaryMask: solid active route arrow
+            // - secondaryMask: faded/dimmed untaken road (Fork, Ramp, Keep, Merge), stripped of 1px AA halo
+            val maskData: IconMaskData = if (totalSampled > 0 && alphaCount > totalSampled * 0.72) {
+                extractContrastDualMasks(safeBmp, step, gridW, gridH) ?: return null
+            } else if (primaryAlphaCount >= 12) {
+                val cleanedSecondary = stripAntiAliasingHalo(primaryAlphaMask, rawSecondaryAlphaMask, gridW, gridH)
+                IconMaskData(gridW, gridH, primaryAlphaMask, cleanedSecondary)
+            } else {
+                // Entire icon is uniformly semi-transparent: treat full alpha mask as primary
+                IconMaskData(gridW, gridH, alphaMask, BooleanArray(gridW * gridH))
+            }
+
+            val fullMask = maskData.fullMask
+            var count = 0
+            var minX = gridW
+            var maxX = 0
+            var minY = gridH
+            var maxY = 0
+
+            for (gy in 0 until gridH) {
+                for (gx in 0 until gridW) {
+                    if (fullMask[gy * gridW + gx]) {
+                        count++
+                        if (gx < minX) minX = gx
+                        if (gx > maxX) maxX = gx
+                        if (gy < minY) minY = gy
+                        if (gy > maxY) maxY = gy
+                    }
+                }
+            }
+
+            if (count < 12) return null
+            val boxW = maxX - minX + 1
+            val boxH = maxY - minY + 1
+            if (boxW < 4 || boxH < 4) return null
+
+            // 0. Official Google Maps APK 32x32 template matching (dual-tone + full silhouette)
+            MapsApkTemplateMatcher.match(maskData, counterClockwise)?.let {
+                return it
+            }
+
+            // 1. Roundabout ring search (fallback for unknown/custom icons)
+            if (!IconShapeClassifier.looksLikeDestination(fullMask, gridW, gridH)) {
+                detectRoundaboutFromMask(
+                    fgMask = fullMask,
+                    primaryMask = maskData.primaryMask,
+                    gridW = gridW,
+                    minX = minX,
+                    maxX = maxX,
+                    minY = minY,
+                    maxY = maxY,
+                    counterClockwise = counterClockwise
+                )?.let {
+                    return it
+                }
+            }
+
+            // 2. Unified pure-Kotlin classifier: Destination (Pin+Road / Pin), U-Turn, Dual-Tone (Fork/Ramp/Keep/Merge),
+            //    and 32x32 Template + Arrow Geometry (Straight, Slight L/R, Turn 90° L/R, Sharp 135° L/R)
+            val classified = IconShapeClassifier.classify(maskData) ?: return null
+            return ParsedIconManeuver(
+                maneuverCode = classified.maneuverCode,
+                confidence = if (classified.debugSummary.isNotBlank()) {
+                    "${classified.label}(${classified.debugSummary})"
+                } else {
+                    classified.label
+                },
+                confidenceScore = classified.confidenceScore,
+                source = "bmp:${classified.label}"
+            )
+        } catch (t: Throwable) {
+            DebugLogManager.logError("ICON", "parseBitmapShape failed", t)
+            return null
+        } finally {
+            swCopy?.recycle()
+        }
+    }
+
+    internal fun stripAntiAliasingHalo(
+        primary: BooleanArray,
+        secondary: BooleanArray,
+        w: Int,
+        h: Int
+    ): BooleanArray {
+        val out = BooleanArray(secondary.size)
+        fun isAdjToPrimary(x: Int, y: Int): Boolean {
+            if (x > 0 && primary[y * w + (x - 1)]) return true
+            if (x + 1 < w && primary[y * w + (x + 1)]) return true
+            if (y > 0 && primary[(y - 1) * w + x]) return true
+            if (y + 1 < h && primary[(y + 1) * w + x]) return true
+            return false
         }
 
-        if (alphaCount < 15) return null
-
-        // Extract dual-tone masks:
-        // - primaryMask: solid active route arrow
-        // - secondaryMask: faded/dimmed untaken road (Fork, Ramp, Keep, Merge)
-        val maskData: IconMaskData = if (totalSampled > 0 && alphaCount > totalSampled * 0.72) {
-            extractContrastDualMasks(bitmap, step, gridW, gridH) ?: return null
-        } else if (primaryAlphaCount >= 12) {
-            IconMaskData(gridW, gridH, primaryAlphaMask, secondaryAlphaMask)
-        } else {
-            // Entire icon is uniformly semi-transparent: treat full alpha mask as primary
-            IconMaskData(gridW, gridH, alphaMask, BooleanArray(gridW * gridH))
-        }
-
-        val fullMask = maskData.fullMask
-        var count = 0
-        var minX = gridW
-        var maxX = 0
-        var minY = gridH
-        var maxY = 0
-
-        for (gy in 0 until gridH) {
-            for (gx in 0 until gridW) {
-                if (fullMask[gy * gridW + gx]) {
-                    count++
-                    if (gx < minX) minX = gx
-                    if (gx > maxX) maxX = gx
-                    if (gy < minY) minY = gy
-                    if (gy > maxY) maxY = gy
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val idx = y * w + x
+                if (!secondary[idx]) continue
+                if (!isAdjToPrimary(x, y)) {
+                    out[idx] = true
+                    continue
+                }
+                // Keep secondary pixel adjacent to primary only if it connects to >= 2 non-halo secondary neighbors
+                var coreNeighbors = 0
+                for (dy in -1..1) {
+                    val ny = y + dy
+                    if (ny !in 0 until h) continue
+                    for (dx in -1..1) {
+                        if (dx == 0 && dy == 0) continue
+                        val nx = x + dx
+                        if (nx !in 0 until w) continue
+                        val nIdx = ny * w + nx
+                        if (secondary[nIdx] && !isAdjToPrimary(nx, ny)) {
+                            coreNeighbors++
+                        }
+                    }
+                }
+                if (coreNeighbors >= 2) {
+                    out[idx] = true
                 }
             }
         }
-
-        if (count < 12) return null
-        val boxW = maxX - minX + 1
-        val boxH = maxY - minY + 1
-        if (boxW < 4 || boxH < 4) return null
-
-        // 1. Roundabout ring search (preserved intact, guarded against destination pin inner hole)
-        if (!IconShapeClassifier.looksLikeDestination(fullMask, gridW, gridH)) {
-            detectRoundaboutFromMask(fullMask, gridW, minX, maxX, minY, maxY, counterClockwise)?.let {
-                return it
-            }
-        }
-
-        // 2. Unified pure-Kotlin classifier: Destination (Pin+Road / Pin), U-Turn, Dual-Tone (Fork/Ramp/Keep/Merge),
-        //    and 32x32 Template + Arrow Geometry (Straight, Slight L/R, Turn 90° L/R, Sharp 135° L/R)
-        val classified = IconShapeClassifier.classify(maskData) ?: return null
-        return ParsedIconManeuver(
-            maneuverCode = classified.maneuverCode,
-            confidence = if (classified.debugSummary.isNotBlank()) {
-                "${classified.label}(${classified.debugSummary})"
-            } else {
-                classified.label
-            },
-            confidenceScore = classified.confidenceScore
-        )
+        return out
     }
 
-    private fun extractContrastDualMasks(
-        bitmap: Bitmap,
-        step: Int,
+    internal fun extractContrastMasksFromPixels(
+        argb: IntArray,
         gridW: Int,
         gridH: Int
     ): IconMaskData? {
-        val edgeLumas = mutableListOf<Int>()
-        for (gx in 0 until gridW) {
-            edgeLumas.add(pixelLuma(bitmap.getPixel(gx * step, 0)))
-            edgeLumas.add(pixelLuma(bitmap.getPixel(gx * step, (gridH - 1) * step)))
+        if (gridW <= 0 || gridH <= 0 || argb.size < gridW * gridH) return null
+
+        val binCounts = IntArray(16)
+        val binLumaSum = LongArray(16)
+        for (pixel in argb) {
+            val alpha = (pixel ushr 24) and 0xFF
+            if (alpha >= 200) {
+                val luma = pixelLuma(pixel).coerceIn(0, 255)
+                val bin = (luma ushr 4).coerceIn(0, 15)
+                binCounts[bin]++
+                binLumaSum[bin] += luma.toLong()
+            }
         }
-        val bgLuma = edgeLumas.sorted()[edgeLumas.size / 2]
+
+        var bestBin = -1
+        var bestCount = 0
+        for (b in 0..15) {
+            if (binCounts[b] > bestCount) {
+                bestCount = binCounts[b]
+                bestBin = b
+            }
+        }
+        if (bestBin < 0 || bestCount == 0) return null
+        val bgLuma = (binLumaSum[bestBin] / bestCount).toInt()
 
         val diffs = IntArray(gridW * gridH)
         var maxDiff = 0
-        for (gy in 0 until gridH) {
-            val y = gy * step
-            for (gx in 0 until gridW) {
-                val pixel = bitmap.getPixel(gx * step, y)
-                val alpha = (pixel ushr 24) and 0xFF
-                if (alpha > 40) {
-                    val d = abs(pixelLuma(pixel) - bgLuma)
-                    diffs[gy * gridW + gx] = d
-                    if (d > maxDiff) maxDiff = d
-                }
+        for (i in 0 until (gridW * gridH)) {
+            val pixel = argb[i]
+            val alpha = (pixel ushr 24) and 0xFF
+            if (alpha >= 180) {
+                val d = abs(pixelLuma(pixel) - bgLuma)
+                diffs[i] = d
+                if (d > maxDiff) maxDiff = d
             }
         }
-        if (maxDiff < 55) return null
+        if (maxDiff < 50) return null
 
-        val primaryThresh = maxOf(55, (maxDiff * 0.62).toInt())
-        val secondaryThresh = maxOf(28, (maxDiff * 0.28).toInt())
+        val primaryThresh = maxOf(50, (maxDiff * 0.62).toInt())
+        val secondaryThresh = maxOf(24, (maxDiff * 0.28).toInt())
         val primary = BooleanArray(gridW * gridH)
-        val secondary = BooleanArray(gridW * gridH)
+        val rawSecondary = BooleanArray(gridW * gridH)
         var primCount = 0
         var secCount = 0
 
@@ -350,7 +535,7 @@ object GoogleMapsIconParser {
                 primary[i] = true
                 primCount++
             } else if (d >= secondaryThresh) {
-                secondary[i] = true
+                rawSecondary[i] = true
                 secCount++
             }
         }
@@ -359,11 +544,29 @@ object GoogleMapsIconParser {
         val total = gridW * gridH
         if (totalFg !in 15..(total * 0.68).toInt()) return null
         return if (primCount >= 12) {
-            IconMaskData(gridW, gridH, primary, secondary)
+            val cleanedSecondary = stripAntiAliasingHalo(primary, rawSecondary, gridW, gridH)
+            IconMaskData(gridW, gridH, primary, cleanedSecondary)
         } else {
-            val combined = BooleanArray(gridW * gridH) { i -> primary[i] || secondary[i] }
+            val combined = BooleanArray(gridW * gridH) { i -> primary[i] || rawSecondary[i] }
             IconMaskData(gridW, gridH, combined, BooleanArray(gridW * gridH))
         }
+    }
+
+    private fun extractContrastDualMasks(
+        bitmap: Bitmap,
+        step: Int,
+        gridW: Int,
+        gridH: Int
+    ): IconMaskData? {
+        val argb = IntArray(gridW * gridH)
+        for (gy in 0 until gridH) {
+            val y = gy * step
+            val rowOff = gy * gridW
+            for (gx in 0 until gridW) {
+                argb[rowOff + gx] = bitmap.getPixel(gx * step, y)
+            }
+        }
+        return extractContrastMasksFromPixels(argb, gridW, gridH)
     }
 
     private fun pixelLuma(pixel: Int): Int {
@@ -373,8 +576,9 @@ object GoogleMapsIconParser {
         return (r * 299 + g * 587 + b * 114) / 1000
     }
 
-    private fun detectRoundaboutFromMask(
+    internal fun detectRoundaboutFromMask(
         fgMask: BooleanArray,
+        primaryMask: BooleanArray = fgMask,
         gridW: Int,
         minX: Int,
         maxX: Int,
@@ -395,8 +599,8 @@ object GoogleMapsIconParser {
         var bestCy = midY
         var bestR = baseSize * 0.28
 
-        val centerOffsets = doubleArrayOf(-0.18, -0.09, 0.0, 0.09, 0.18)
-        val radiusFractions = doubleArrayOf(0.22, 0.28, 0.34)
+        val centerOffsets = doubleArrayOf(-0.24, -0.14, -0.05, 0.05, 0.14, 0.24)
+        val radiusFractions = doubleArrayOf(0.18, 0.24, 0.30, 0.36)
 
         for (ox in centerOffsets) {
             val candCx = midX + ox * boxW
@@ -436,10 +640,35 @@ object GoogleMapsIconParser {
                         }
                     }
 
-                    if (coreTotal == 0 || ringHit < 20) continue
+                    val minRingHit = maxOf(12, (r * 2.2).toInt())
+                    if (coreTotal == 0 || ringHit < minRingHit) continue
                     val coreDensity = coreHit.toDouble() / coreTotal
-                    val coveredOctants = octantHits.count { it >= 2 }
-                    if (coreDensity <= 0.20 && coveredOctants >= 7) {
+                    val coveredOctants = octantHits.count { it >= 1 }
+                    val strongOctants = octantHits.count { it >= 2 }
+                    val centered = abs(candCx - midX) <= boxW * 0.24
+                    if (centered && coreDensity <= 0.22 && coveredOctants >= 7 && (r < 8.0 || strongOctants >= 5)) {
+                        // Ray-cast 8 directions from (candCx, candCy) to ensure the ring actually encloses its center
+                        var rayHits = 0
+                        for (dir in 0 until 8) {
+                            val rad = dir * (Math.PI / 4.0)
+                            val cosA = kotlin.math.cos(rad)
+                            val sinA = kotlin.math.sin(rad)
+                            var hit = false
+                            var distStep = r * 0.45
+                            val maxRay = r * 1.45
+                            while (distStep <= maxRay) {
+                                val rx = (candCx + cosA * distStep).toInt()
+                                val ry = (candCy + sinA * distStep).toInt()
+                                if (rx in minX..maxX && ry in minY..maxY && fgMask[ry * gridW + rx]) {
+                                    hit = true
+                                    break
+                                }
+                                distStep += 0.75
+                            }
+                            if (hit) rayHits++
+                        }
+                        if (rayHits < 8) continue
+
                         val score = coveredOctants * 100.0 + ringHit - coreHit * 3.0
                         if (score > bestScore) {
                             bestScore = score
@@ -462,30 +691,40 @@ object GoogleMapsIconParser {
         val sectorWeight = DoubleArray(7) // index 0..6 => 135°, 90°, 45°, 0°, 315°, 270°, 225°
         var totalExitPixels = 0
 
-        for (gy in minY..maxY) {
-            for (gx in minX..maxX) {
-                if (!fgMask[gy * gridW + gx]) continue
-                val dx = gx - bestCx
-                val dy = gy - bestCy
-                val dist = sqrt(dx * dx + dy * dy)
-                if (dist > exitMinR) {
-                    val angleDeg = (Math.toDegrees(atan2(dx, -dy)) + 360.0) % 360.0
-                    // Exclude the vertical entry stem directly below the ring (160..200 deg)
-                    if (angleDeg in 160.0..200.0) continue
-                    val weight = (dist - exitMinR) + 1.0
-                    val sectorIdx = when {
-                        angleDeg >= 112.5 && angleDeg < 160.0 -> 0 // 135° (bottom-right)
-                        angleDeg >= 67.5 && angleDeg < 112.5 -> 1  // 90°  (right)
-                        angleDeg >= 22.5 && angleDeg < 67.5 -> 2   // 45°  (top-right)
-                        angleDeg >= 337.5 || angleDeg < 22.5 -> 3  // 0°   (straight)
-                        angleDeg >= 292.5 && angleDeg < 337.5 -> 4 // 315° (top-left)
-                        angleDeg >= 247.5 && angleDeg < 292.5 -> 5 // 270° (left)
-                        else -> 6                                   // 225° (bottom-left)
+        fun accumulateExitPixels(mask: BooleanArray): Int {
+            var count = 0
+            sectorWeight.fill(0.0)
+            for (gy in minY..maxY) {
+                for (gx in minX..maxX) {
+                    if (!mask[gy * gridW + gx]) continue
+                    val dx = gx - bestCx
+                    val dy = gy - bestCy
+                    val dist = sqrt(dx * dx + dy * dy)
+                    if (dist > exitMinR) {
+                        val angleDeg = (Math.toDegrees(atan2(dx, -dy)) + 360.0) % 360.0
+                        // Exclude the vertical entry stem directly below the ring (160..200 deg)
+                        if (angleDeg in 160.0..200.0) continue
+                        val weight = (dist - exitMinR) + 1.0
+                        val sectorIdx = when {
+                            angleDeg >= 112.5 && angleDeg < 160.0 -> 0 // 135° (bottom-right)
+                            angleDeg >= 67.5 && angleDeg < 112.5 -> 1  // 90°  (right)
+                            angleDeg >= 22.5 && angleDeg < 67.5 -> 2   // 45°  (top-right)
+                            angleDeg >= 337.5 || angleDeg < 22.5 -> 3  // 0°   (straight)
+                            angleDeg >= 292.5 && angleDeg < 337.5 -> 4 // 315° (top-left)
+                            angleDeg >= 247.5 && angleDeg < 292.5 -> 5 // 270° (left)
+                            else -> 6                                   // 225° (bottom-left)
+                        }
+                        sectorWeight[sectorIdx] += weight
+                        count++
                     }
-                    sectorWeight[sectorIdx] += weight
-                    totalExitPixels++
                 }
             }
+            return count
+        }
+
+        totalExitPixels = accumulateExitPixels(primaryMask)
+        if (totalExitPixels < 3 && primaryMask !== fgMask) {
+            totalExitPixels = accumulateExitPixels(fgMask)
         }
 
         val inferredExit = if (totalExitPixels < 3) {
@@ -517,7 +756,8 @@ object GoogleMapsIconParser {
             roundaboutExit = inferredExit,
             isRoundabout = true,
             confidence = "bitmap:roundabout:pos$inferredExit",
-            confidenceScore = 0.95f
+            confidenceScore = 0.95f,
+            source = "bmp:roundabout:pos$inferredExit"
         )
     }
 }

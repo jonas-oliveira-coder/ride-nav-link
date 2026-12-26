@@ -1,4 +1,4 @@
-﻿package com.custom.ridenavlink
+package com.custom.ridenavlink
 
 import android.app.Application
 import android.content.Context
@@ -18,6 +18,8 @@ class BajajBridgeApp : Application() {
         super.onCreate()
         instance = this
         preferences = AppPreferences(this)
+        DebugLogManager.init(this, preferences)
+        DebugLogManager.installCrashHandler()
         maintenanceManager = MaintenanceManager(this, preferences)
         bleManager = BajajBleManager(this, preferences, maintenanceManager)
     }

@@ -36,7 +36,8 @@ data class ParsedMapsNavigation(
     val isAmbientStatusOnly: Boolean,
     val isArrival: Boolean = false,
     val isRerouting: Boolean = false,
-    val isApproachingDestination: Boolean = false
+    val isApproachingDestination: Boolean = false,
+    val hasRealTotalDistance: Boolean = true
 )
 
 enum class RoadAlertType {
@@ -384,7 +385,7 @@ object GoogleMapsNotificationParser {
         for (raw in listOf(bigText, text)) {
             if (raw.isNotBlank()) {
                 extraCandidates.add(raw)
-                val parts = raw.split('\n', '•', '|').map { it.trim() }.filter { it.isNotEmpty() }
+                val parts = raw.split('\n', '•', '·', '|').map { it.trim() }.filter { it.isNotEmpty() }
                 // Include all parts so remaining distance is preserved when supplied in first chunk
                 extraCandidates.addAll(parts)
             }
@@ -392,7 +393,10 @@ object GoogleMapsNotificationParser {
 
         for (candidate in extraCandidates) {
             val parsedCand = parseSubText(candidate)
-            if (mergedTotal == null && parsedCand.totalDistanceMeters != null) {
+            val looksLikeSummary = parsedCand.etaSeconds >= 0 ||
+                parsedCand.etaHours >= 0 ||
+                isEtaSummaryField(candidate)
+            if (mergedTotal == null && parsedCand.totalDistanceMeters != null && looksLikeSummary) {
                 mergedTotal = parsedCand.totalDistanceMeters
             }
             if (mergedEtaSec < 0 && parsedCand.etaSeconds >= 0) {
@@ -430,19 +434,26 @@ object GoogleMapsNotificationParser {
         useAngularRoundaboutSpokes: Boolean = true,
         iconManeuverCode: Byte? = null,
         iconRoundaboutExit: Int = 0,
-        iconConfidenceScore: Float = 0f
+        iconConfidenceScore: Float = 0f,
+        summaryExtraLines: List<String> = emptyList(),
+        shortCriticalText: String = ""
     ): ParsedMapsNavigation? {
         val cleanTitle = title.trim()
         val cleanText = text.trim()
         val cleanBigText = bigText.trim()
         val cleanSubText = subText.trim().ifEmpty { infoText.trim() }
-        val cleanLines = textLines.map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" ")
+        val cleanShortCritical = shortCriticalText.trim()
+        val cleanTextLinesList = textLines.map { it.trim() }.filter { it.isNotEmpty() }
+        val cleanSummaryExtraList = (listOf(cleanShortCritical).filter { it.isNotEmpty() } + summaryExtraLines.map { it.trim() })
+            .filter { it.isNotEmpty() }
+            .distinct()
+        val cleanLines = cleanTextLinesList.joinToString(" ")
 
         val subInfo = mergeSubTextFallback(
             primary = parseSubText(cleanSubText),
             bigText = cleanBigText,
             text = cleanText,
-            textLines = textLines.map { it.trim() }.filter { it.isNotEmpty() }
+            textLines = (cleanTextLinesList + cleanSummaryExtraList).distinct()
         )
 
         // Next-maneuver distance priority:
@@ -459,15 +470,24 @@ object GoogleMapsNotificationParser {
             ?: parseDistanceMeters(bigTextForTurnDist)
             ?: parseDistanceMeters(textForTurnDist)
             ?: parseDistanceMeters(cleanLines)
+            ?: parseDistanceMeters(cleanShortCritical)
 
         val instructionParts = listOf(cleanBigText, cleanText, cleanTitle, cleanLines)
             .filter { it.isNotEmpty() && !PURE_DISTANCE_ONLY_REGEX.matches(it) && !isEtaSummaryField(it) }
-        val maneuverSourceRaw = if (instructionParts.isNotEmpty()) {
-            instructionParts.joinToString("\n")
-        } else {
-            listOf(cleanTitle, cleanBigText, cleanText, cleanLines).filter { it.isNotEmpty() }.joinToString(" ")
+        val maneuverSourceRaw = when {
+            instructionParts.isNotEmpty() -> instructionParts.joinToString("\n")
+            cleanTitle.isEmpty() && cleanText.isEmpty() && cleanBigText.isEmpty() && cleanLines.isEmpty() && cleanSummaryExtraList.isNotEmpty() ->
+                cleanSummaryExtraList.joinToString("\n")
+            else -> listOf(cleanTitle, cleanBigText, cleanText, cleanLines).filter { it.isNotEmpty() }.joinToString(" ")
         }
         val maneuverSourceNorm = normalizeForMatch(maneuverSourceRaw)
+        if (maneuverSourceNorm.contains("o que voce achou") ||
+            maneuverSourceNorm.contains("conhece este lugar") ||
+            maneuverSourceNorm.contains("ajude outras pessoas") ||
+            (maneuverSourceNorm.contains("faltam apenas") && maneuverSourceNorm.contains("avaliac"))
+        ) {
+            return null
+        }
 
         val fullArrivalNorm = normalizeForMatch(
             listOf(cleanTitle, cleanText, cleanBigText, cleanSubText, cleanLines)
@@ -497,9 +517,21 @@ object GoogleMapsNotificationParser {
             effectiveTotalForArrival != null &&
             effectiveTotalForArrival in 0..45 &&
             (parsedTurnDist == null || parsedTurnDist <= 45)
+        val hasExplicitTurnVerb =
+            "\\b(?:vire|virar|dobre|dobrar|curva|faca (?:o|um) retorno|retorne|retorno|turn|u-turn|u turn|balsa|ferry|chegou|arrived|saia do estacionamento)\\b"
+                .toRegex()
+                .containsMatchIn(maneuverSourceNorm)
+        val iconIsAuthoritativeRes = iconManeuverCode != null && iconConfidenceScore >= 0.99f
         val prelimManeuver = when {
+            iconIsAuthoritativeRes -> iconManeuverCode
             textIsRoundabout && !iconIsRoundabout -> textManeuver
-            iconIsRoundabout && !textIsRoundabout && textManeuver != null -> textManeuver
+            iconIsRoundabout && !textIsRoundabout -> {
+                if (textManeuver != null && hasExplicitTurnVerb && textManeuver != BajajProtocol.ARROW_STRAIGHT_SOLID) {
+                    textManeuver
+                } else {
+                    iconManeuverCode
+                }
+            }
             textManeuver == BajajProtocol.ARROW_DESTINATION_SOLID -> BajajProtocol.ARROW_DESTINATION_SOLID
             iconIsDestination && !isExplicitTurnText -> BajajProtocol.ARROW_DESTINATION_SOLID
             textManeuver == BajajProtocol.ARROW_UTURN_LEFT_SOLID ||
@@ -507,6 +539,20 @@ object GoogleMapsNotificationParser {
             textManeuver == BajajProtocol.ARROW_SHARP_LEFT_SOLID ||
                 textManeuver == BajajProtocol.ARROW_SHARP_RIGHT_SOLID -> textManeuver
             nearFinalDestination -> BajajProtocol.ARROW_DESTINATION_SOLID
+            textManeuver == BajajProtocol.ARROW_RIGHT_SOLID && iconManeuverCode in setOf(
+                BajajProtocol.ARROW_SLIGHT_RIGHT_SOLID,
+                BajajProtocol.ARROW_RAMP_RIGHT_SOLID,
+                BajajProtocol.ARROW_FORK_RIGHT_SOLID,
+                BajajProtocol.ARROW_KEEP_RIGHT_SOLID
+            ) -> BajajProtocol.ARROW_RIGHT_SOLID
+            textManeuver == BajajProtocol.ARROW_LEFT_SOLID && iconManeuverCode in setOf(
+                BajajProtocol.ARROW_SLIGHT_LEFT_SOLID,
+                BajajProtocol.ARROW_RAMP_LEFT_SOLID,
+                BajajProtocol.ARROW_FORK_LEFT_SOLID,
+                BajajProtocol.ARROW_KEEP_LEFT_SOLID
+            ) -> BajajProtocol.ARROW_LEFT_SOLID
+            isExplicitTurnText && iconManeuverCode == BajajProtocol.ARROW_STRAIGHT_SOLID && iconConfidenceScore > 0f && iconConfidenceScore < 0.72f ->
+                textManeuver
             iconManeuverCode != null && (iconConfidenceScore <= 0f || iconConfidenceScore >= 0.55f) -> iconManeuverCode
             else -> textManeuver ?: iconManeuverCode
         }
@@ -527,6 +573,8 @@ object GoogleMapsNotificationParser {
 
         val isRerouting = detectedManeuver == BajajProtocol.ARROW_WRONG_WAY && (
             maneuverSourceNorm.contains("recalculando") ||
+                maneuverSourceNorm.contains("tracando novo trajeto") ||
+                maneuverSourceNorm.contains("novo trajeto") ||
                 maneuverSourceNorm.contains("rerouting") ||
                 maneuverSourceNorm.contains("procurando gps") ||
                 maneuverSourceNorm.contains("searching for gps")
@@ -539,8 +587,11 @@ object GoogleMapsNotificationParser {
         }
 
         // Prevent fake "1 km straight" flash on first route start when Maps posts an initial
-        // bootstrap notification before any real turn/total distance is available.
-        if (!isExplicitArrival && !isRerouting &&
+        // bootstrap notification before any real turn/total distance is available,
+        // unless we already have a concrete maneuver + active ETA (e.g., "Siga em direcao a... | Chegada: 19:53").
+        val hasRouteStartManeuverWithEta = detectedManeuver != null &&
+            (subInfo.etaSeconds >= 0 || subInfo.etaHours >= 0)
+        if (!isExplicitArrival && !isRerouting && !hasRouteStartManeuverWithEta &&
             parsedTurnDist == null &&
             fallbackTurnDistanceMeters == null &&
             subInfo.totalDistanceMeters == null
@@ -557,7 +608,23 @@ object GoogleMapsNotificationParser {
                 ?: 0
         }
 
+        val iconIsStrongTurn = iconManeuverCode in setOf(
+            BajajProtocol.ARROW_LEFT_SOLID,
+            BajajProtocol.ARROW_RIGHT_SOLID,
+            BajajProtocol.ARROW_SHARP_LEFT_SOLID,
+            BajajProtocol.ARROW_SHARP_RIGHT_SOLID,
+            BajajProtocol.ARROW_ROUNDABOUT_LEFT_SOLID,
+            BajajProtocol.ARROW_ROUNDABOUT_RIGHT_SOLID,
+            BajajProtocol.ARROW_UTURN_LEFT_SOLID,
+            BajajProtocol.ARROW_UTURN_RIGHT_SOLID,
+            BajajProtocol.ARROW_RAMP_LEFT_SOLID,
+            BajajProtocol.ARROW_RAMP_RIGHT_SOLID,
+            BajajProtocol.ARROW_FORK_LEFT_SOLID,
+            BajajProtocol.ARROW_FORK_RIGHT_SOLID
+        ) && (iconConfidenceScore <= 0f || iconConfidenceScore >= 0.80f)
+
         val distanceConvergedToEnd = !isExplicitTurnText &&
+            !iconIsStrongTurn &&
             parsedTurnDist != null &&
             subInfo.totalDistanceMeters != null &&
             parsedTurnDist > 0 &&
@@ -580,20 +647,12 @@ object GoogleMapsNotificationParser {
                     BajajProtocol.ARROW_DESTINATION_SOLID
                 }
             }
-            detectedManeuver != null -> {
-                // Keep straight arrow above 3 km on long stretches; show upcoming turn within 3 km
-                if (detectedManeuver != BajajProtocol.ARROW_STRAIGHT_SOLID && resolvedTurnDist > 3000) {
-                    BajajProtocol.ARROW_STRAIGHT_SOLID
-                } else {
-                    detectedManeuver
-                }
-            }
+            detectedManeuver != null -> detectedManeuver
             else -> {
-                // If Maps sent no new instruction (e.g. only street name on long straight):
-                // Keep previous curve maneuver if distance is still decreasing within 3 km
+                // If Maps sent no new instruction (e.g. blank ShapeDrawable or street-only update):
+                // Keep previous maneuver while distance is still decreasing/valid instead of flashing straight line.
                 if (fallbackSolidManeuver != null && parsedTurnDist != null &&
-                    fallbackTurnDistanceMeters != null && parsedTurnDist <= fallbackTurnDistanceMeters &&
-                    parsedTurnDist <= 3000
+                    fallbackTurnDistanceMeters != null && parsedTurnDist <= fallbackTurnDistanceMeters + 25
                 ) {
                     fallbackSolidManeuver
                 } else {
@@ -601,6 +660,11 @@ object GoogleMapsNotificationParser {
                 }
             }
         }
+
+        val hasRealTotalDistance = isExplicitArrival ||
+            subInfo.totalDistanceMeters != null ||
+            fallbackTotalDistanceMeters != null ||
+            isApproachingDestination
 
         val resolvedTotalDist = if (isExplicitArrival) {
             0
@@ -614,10 +678,14 @@ object GoogleMapsNotificationParser {
         } else {
             subInfo.totalDistanceMeters
                 ?: fallbackTotalDistanceMeters
-                ?: resolvedTurnDist
+                ?: -1
         }
 
-        val safeTotalDist = if (isExplicitArrival) 0 else max(resolvedTurnDist, resolvedTotalDist)
+        val safeTotalDist = when {
+            isExplicitArrival -> 0
+            hasRealTotalDistance && resolvedTotalDist >= 0 -> max(resolvedTurnDist, resolvedTotalDist)
+            else -> -1
+        }
 
         val isRoundabout = resolvedSolidManeuver == BajajProtocol.ARROW_ROUNDABOUT_RIGHT_SOLID ||
             resolvedSolidManeuver == BajajProtocol.ARROW_ROUNDABOUT_LEFT_SOLID
@@ -695,7 +763,8 @@ object GoogleMapsNotificationParser {
             isAmbientStatusOnly = !isExplicitArrival && detectedManeuver == null && parsedTurnDist == null,
             isArrival = isExplicitArrival,
             isRerouting = isRerouting,
-            isApproachingDestination = isApproachingDestination
+            isApproachingDestination = isApproachingDestination,
+            hasRealTotalDistance = hasRealTotalDistance
         )
     }
 
@@ -978,13 +1047,31 @@ object GoogleMapsNotificationParser {
         }
     }
 
+    internal fun isStreetNameOnly(normClause: String): Boolean {
+        if (normClause.isBlank()) return false
+        val hasStreetPrefix =
+            "^(?:rua|r\\.|av\\.?|avenida|alameda|travessa|tv\\.?|rodovia|rod\\.?|estrada|praca|largo|viela|br-\\d+|sp-\\d+|mg-\\d+|al-\\d+|st\\.?|street|ave\\.?|avenue|rd\\.?|road|blvd\\.?|hwy\\.?|route)\\b"
+                .toRegex()
+                .containsMatchIn(normClause)
+        if (!hasStreetPrefix) return false
+        val hasManeuverVerb =
+            "\\b(?:vire|dobre|curva|entre|pegue|tome|use|saia|faca|retorne|mantenha|fique|siga|continue|va|converg\\w*|incorpore\\w*|turn|keep|stay|take|exit|enter|merge|head|proceed|go|make|arrive\\w*|chegou|recalculando|rerouting)\\b"
+                .toRegex()
+                .containsMatchIn(normClause) || normClause.contains("tracando novo trajeto")
+        return !hasManeuverVerb
+    }
+
     fun detectSolidManeuver(norm: String, defaultCounterClockwise: Boolean = true): Byte? {
         if (norm.isBlank()) return null
 
         val primary = extractPrimaryActionClause(norm)
+        val withoutParens = stripParentheticalHints(norm)
+        if (isStreetNameOnly(primary) && isStreetNameOnly(withoutParens)) {
+            return null
+        }
+
         detectInClause(primary, defaultCounterClockwise)?.let { return it }
 
-        val withoutParens = stripParentheticalHints(norm)
         if (withoutParens != primary) {
             detectInClause(withoutParens, defaultCounterClockwise)?.let { return it }
         }
@@ -1000,6 +1087,8 @@ object GoogleMapsNotificationParser {
 
         return when {
             text.contains("recalculando") ||
+                text.contains("tracando novo trajeto") ||
+                text.contains("novo trajeto") ||
                 text.contains("rerouting") ||
                 text.contains("contramao") ||
                 text.contains("wrong way") -> BajajProtocol.ARROW_WRONG_WAY
@@ -1017,7 +1106,8 @@ object GoogleMapsNotificationParser {
             text.contains("ferry train") || text.contains("shuttle train") ->
                 BajajProtocol.ARROW_FERRY_TRAIN_SOLID
 
-            text.contains("balsa") || text.contains("ferry") || text.contains("barca") ->
+            text.contains("balsa") || text.contains("ferry") || text.contains("barca") ||
+                text.contains("embarque") ->
                 BajajProtocol.ARROW_FERRY_SOLID
 
             text.contains("rotatoria") ||
@@ -1055,7 +1145,11 @@ object GoogleMapsNotificationParser {
                 text.contains("use a saida") ||
                 text.contains("entre na saida") ||
                 text.contains("saia na") ||
+                text.contains("saia pela") ||
                 text.contains("saia a") ||
+                text.contains("pegue a alca") ||
+                text.contains("entre na alca") ||
+                text.contains("acesse a alca") ||
                 text.contains("take exit") ||
                 text.contains("take the exit") ||
                 text.contains("exit onto") ||
@@ -1069,6 +1163,7 @@ object GoogleMapsNotificationParser {
 
             text.contains("converg") ||
                 text.contains("incorpore") ||
+                text.contains("entre na rodovia") ||
                 text.contains("merge") -> BajajProtocol.ARROW_MERGE
 
             text.contains("bifurc") || text.contains("fork") -> {

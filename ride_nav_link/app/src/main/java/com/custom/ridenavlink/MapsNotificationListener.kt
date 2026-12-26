@@ -40,7 +40,7 @@ class MapsNotificationListener : NotificationListenerService() {
 
     private val activeAlertSignatures = LinkedHashMap<String, Pair<Long, String>>()
     private val recentAlertTimestamps = LinkedHashMap<String, Long>()
-    private val recentRoadAlertTimestamps = LinkedHashMap<RoadAlertType, Long>()
+    private val recentRoadAlertTimestamps = LinkedHashMap<String, Long>()
     private val activeMonitoredAlertKeys = LinkedHashSet<String>()
     private val activeCallKeys = LinkedHashSet<String>()
 
@@ -468,6 +468,14 @@ class MapsNotificationListener : NotificationListenerService() {
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
+        try {
+            handleNotificationPostedInternal(sbn)
+        } catch (t: Throwable) {
+            DebugLogManager.logError("ERROR", "Listener onNotificationPosted pkg=${sbn?.packageName}", t)
+        }
+    }
+
+    private fun handleNotificationPostedInternal(sbn: StatusBarNotification?) {
         val notification = sbn?.notification ?: return
         val pkg = sbn.packageName ?: return
         val extras = notification.extras ?: return
@@ -599,7 +607,7 @@ class MapsNotificationListener : NotificationListenerService() {
         activeMonitoredAlertKeys.add(sbnKey)
 
         val appLabel = resolveAppLabel(pkg)
-        dispatchAlertDeduped(contentSig, appLabel, title, text, bleManager)
+        dispatchAlertDeduped(pkg, contentSig, appLabel, title, text, bleManager)
     }
 
     private fun isCallCandidate(pkg: String?, notification: Notification?): Boolean {
@@ -819,15 +827,25 @@ class MapsNotificationListener : NotificationListenerService() {
                 ?: ""
             ).trim()
         val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim() ?: ""
-        val subText = (
+        val subTextRaw = (
             extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()
                 ?: extras.getCharSequence("android.subText")?.toString()
                 ?: ""
             ).trim()
+        val summaryText = extras.getCharSequence(Notification.EXTRA_SUMMARY_TEXT)?.toString()?.trim() ?: ""
+        val subText = subTextRaw.ifEmpty { summaryText }
         val infoText = extras.getCharSequence(Notification.EXTRA_INFO_TEXT)?.toString()?.trim() ?: ""
-        val textLines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
-            ?.mapNotNull { it?.toString() }
+        val baseTextLines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+            ?.mapNotNull { it?.toString()?.trim() }
+            ?.filter { it.isNotEmpty() }
             ?: emptyList()
+        val shortCriticalText = extras.getCharSequence("android.shortCriticalText")?.toString()?.trim().orEmpty()
+        val remoteViewsTexts = if (subText.isBlank() || GoogleMapsNotificationParser.parseDistanceMeters(subText) == null) {
+            extractRemoteViewsTexts(notification)
+        } else {
+            emptyList()
+        }
+        val summaryExtraLines = (listOf(shortCriticalText).filter { it.isNotEmpty() } + remoteViewsTexts).distinct()
 
         val isOngoingOrNav = (notification.flags and Notification.FLAG_ONGOING_EVENT) != 0 ||
             (notification.flags and Notification.FLAG_NO_CLEAR) != 0 ||
@@ -840,16 +858,26 @@ class MapsNotificationListener : NotificationListenerService() {
                 text = text,
                 subText = subText,
                 bigText = bigText,
-                textLines = textLines,
+                textLines = baseTextLines,
                 infoText = infoText
             )?.let { roadAlert ->
                 dispatchRoadAlertDeduped(roadAlert, bleManager)
             }
         }
 
-        if (!isMapsRouteActive && subText.isBlank() &&
+        if (!isOngoingOrNav) {
+            DebugLogManager.log("MAPS", "Skipped non-ongoing TBT/icon parse: t='$title' x='$text'")
+            if (isMapsRouteActive && !hasActiveGoogleMapsNotification()) {
+                resetMapsSession()
+                bleManager.onMapsNotificationCleared()
+            }
+            return
+        }
+
+        if (!isMapsRouteActive && subText.isBlank() && shortCriticalText.isBlank() &&
             GoogleMapsNotificationParser.isAmbientSummaryOnly(title, text, bigText)
         ) {
+            DebugLogManager.log("MAPS", "Skipped ambient-only: t='$title' x='$text' b='$bigText'")
             return
         }
 
@@ -866,7 +894,7 @@ class MapsNotificationListener : NotificationListenerService() {
             text = text,
             subText = subText,
             bigText = bigText,
-            textLines = textLines,
+            textLines = baseTextLines,
             infoText = infoText,
             fallbackTurnDistanceMeters = if (isMapsRouteActive) lastMapsTurnDistanceMeters else null,
             fallbackTotalDistanceMeters = if (isMapsRouteActive) lastMapsTotalDistanceMeters else null,
@@ -877,8 +905,14 @@ class MapsNotificationListener : NotificationListenerService() {
             useAngularRoundaboutSpokes = getPrefs().getBikeClusterProfile().usesAngularRoundaboutSpokes,
             iconManeuverCode = iconManeuver?.maneuverCode,
             iconRoundaboutExit = iconManeuver?.roundaboutExit ?: 0,
-            iconConfidenceScore = iconManeuver?.confidenceScore ?: 0f
+            iconConfidenceScore = iconManeuver?.confidenceScore ?: 0f,
+            summaryExtraLines = summaryExtraLines,
+            shortCriticalText = shortCriticalText
         ) ?: run {
+            DebugLogManager.log(
+                "MAPS",
+                "Parsed=null t='$title' x='$text' s='$subText' b='$bigText' sc='$shortCriticalText' ic=${iconManeuver?.source ?: "none"}"
+            )
             if (isMapsRouteActive && !isOngoingOrNav && !hasActiveGoogleMapsNotification()) {
                 resetMapsSession()
                 bleManager.onMapsNotificationCleared()
@@ -887,6 +921,10 @@ class MapsNotificationListener : NotificationListenerService() {
         }
 
         if (!parsed.isArrival && !isOngoingOrNav && (!parsed.isTurnDistanceExact || parsed.isAmbientStatusOnly)) {
+            DebugLogManager.log(
+                "MAPS",
+                "Ignored non-ongoing/ambient: t='$title' x='$text' s='$subText' exact=${parsed.isTurnDistanceExact} ambient=${parsed.isAmbientStatusOnly}"
+            )
             if (isMapsRouteActive && !hasActiveGoogleMapsNotification()) {
                 resetMapsSession()
                 bleManager.onMapsNotificationCleared()
@@ -896,19 +934,77 @@ class MapsNotificationListener : NotificationListenerService() {
 
         isMapsRouteActive = true
         lastMapsTurnDistanceMeters = parsed.distanceMeters
-        lastMapsTotalDistanceMeters = parsed.totalDistanceMeters
+        lastMapsTotalDistanceMeters = if (parsed.hasRealTotalDistance && parsed.totalDistanceMeters >= 0) {
+            parsed.totalDistanceMeters
+        } else {
+            null
+        }
         lastMapsSolidManeuver = parsed.solidManeuverCode
         lastMapsRoundaboutExit = parsed.roundaboutExit
 
-        Log.d(
-            TAG,
-            "Google Maps TBT: dist=${parsed.distanceMeters}m etd=${parsed.totalDistanceMeters}m code=${parsed.maneuverCode.toInt().toChar()} exit=${parsed.roundaboutExit} arrival=${parsed.isArrival} street='${parsed.displayStreetText}' raw=[t='$title'|x='$text'|s='$subText'|b='$bigText'|ic='${iconManeuver?.confidence ?: "none"}'(${String.format(Locale.US, "%.2f", iconManeuver?.confidenceScore ?: 0f)})]"
-        )
+        val mapsDebugLine =
+            "dist=${parsed.distanceMeters}m etd=${parsed.totalDistanceMeters}m code=${parsed.maneuverCode.toInt().toChar()} exit=${parsed.roundaboutExit} arrival=${parsed.isArrival} street='${parsed.displayStreetText}' raw=[t='$title'|x='$text'|s='$subText'|b='$bigText'|sc='$shortCriticalText'|ic='${iconManeuver?.source ?: "none"}'(${String.format(Locale.US, "%.2f", iconManeuver?.confidenceScore ?: 0f)})]"
+        Log.d(TAG, "Google Maps TBT: $mapsDebugLine")
+        DebugLogManager.log("MAPS", mapsDebugLine)
 
         bleManager.onMapsNavigationAnchor(parsed, NavProvider.GOOGLE_MAPS)
     }
 
+    @Suppress("DEPRECATION")
+    private fun extractRemoteViewsTexts(notification: Notification): List<String> {
+        val viewsList = listOfNotNull(notification.bigContentView, notification.contentView)
+        if (viewsList.isEmpty()) return emptyList()
+        val collected = mutableListOf<String>()
+        val targetContext = runCatching {
+            createPackageContext(MAPS_PACKAGE, Context.CONTEXT_IGNORE_SECURITY)
+        }.getOrElse { this }
+        val dummyParent = android.widget.FrameLayout(this)
+        val ignoredButtons = setOf(
+            "sair",
+            "sair da navegacao",
+            "exit",
+            "exit navigation",
+            "stop",
+            "parar",
+            "silenciar",
+            "mudo",
+            "mute",
+            "recentralizar",
+            "re-center"
+        )
+
+        fun walkView(v: android.view.View) {
+            if (v is android.widget.Button) return
+            if (v is android.widget.TextView) {
+                val txt = v.text?.toString()?.trim().orEmpty()
+                if (txt.isNotEmpty() && !ignoredButtons.contains(GoogleMapsNotificationParser.normalizeForMatch(txt))) {
+                    collected.add(txt)
+                }
+            } else if (v is android.view.ViewGroup) {
+                for (i in 0 until v.childCount) {
+                    walkView(v.getChildAt(i))
+                }
+            }
+        }
+
+        for (rv in viewsList) {
+            runCatching {
+                val inflated = rv.apply(targetContext, dummyParent)
+                walkView(inflated)
+            }
+        }
+        return collected.distinct()
+    }
+
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
+        try {
+            handleNotificationRemovedInternal(sbn)
+        } catch (t: Throwable) {
+            DebugLogManager.logError("ERROR", "Listener onNotificationRemoved pkg=${sbn?.packageName}", t)
+        }
+    }
+
+    private fun handleNotificationRemovedInternal(sbn: StatusBarNotification?) {
         val pkg = sbn?.packageName ?: return
         val notification = sbn.notification ?: return
         val bleManager = appOrNull()?.bleManager ?: return
@@ -1048,16 +1144,22 @@ class MapsNotificationListener : NotificationListenerService() {
         bleManager: BajajBleManager
     ) {
         val now = System.currentTimeMillis()
-        val lastSent = recentRoadAlertTimestamps[roadAlert.type]
-        if (lastSent != null && (now - lastSent) < 45_000L) {
+        val key = "${roadAlert.type.name}:${roadAlert.rawSnippet.trim().take(48).lowercase(Locale.US)}"
+        val lastSent = recentRoadAlertTimestamps[key]
+        if (lastSent != null && (now - lastSent) < 12_000L) {
             return
         }
-        recentRoadAlertTimestamps[roadAlert.type] = now
+        recentRoadAlertTimestamps[key] = now
+        if (recentRoadAlertTimestamps.size > 32) {
+            val oldest = recentRoadAlertTimestamps.keys.firstOrNull()
+            if (oldest != null) recentRoadAlertTimestamps.remove(oldest)
+        }
         Log.d(TAG, "Maps road alert -> breve chamada no painel: ${roadAlert.panelMessage} (raw='${roadAlert.rawSnippet}')")
         bleManager.sendRoadAlertAsBriefCall(roadAlert.panelMessage)
     }
 
     private fun dispatchAlertDeduped(
+        pkg: String,
         contentSig: String,
         appLabel: String,
         title: String,
@@ -1074,6 +1176,6 @@ class MapsNotificationListener : NotificationListenerService() {
             val oldest = recentAlertTimestamps.keys.firstOrNull()
             if (oldest != null) recentAlertTimestamps.remove(oldest)
         }
-        bleManager.sendSmartAppAlert(appLabel, title, text)
+        bleManager.sendSmartAppAlert(appLabel, title, text, pkg)
     }
 }

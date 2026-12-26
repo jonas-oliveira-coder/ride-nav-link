@@ -1,6 +1,7 @@
-﻿package com.custom.ridenavlink
+package com.custom.ridenavlink
 
 import android.Manifest
+import android.app.ActivityManager
 import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
@@ -65,13 +66,17 @@ class BajajForegroundService : Service() {
 
         fun startService(context: Context, statusText: String = "Monitorando conexão com o painel") {
             if (!canStartConnectedDeviceFgs(context)) return
-            val intent = Intent(context, BajajForegroundService::class.java).apply {
-                putExtra(EXTRA_STATUS_TEXT, statusText)
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            try {
+                val intent = Intent(context, BajajForegroundService::class.java).apply {
+                    putExtra(EXTRA_STATUS_TEXT, statusText)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            } catch (e: Exception) {
+                DebugLogManager.logError("FGS", "startService falhou", e)
             }
         }
 
@@ -88,7 +93,8 @@ class BajajForegroundService : Service() {
                 } else {
                     context.startService(intent)
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                DebugLogManager.logError("FGS", "updateStatus falhou", e)
             }
         }
 
@@ -105,7 +111,8 @@ class BajajForegroundService : Service() {
                 } else {
                     context.startService(intent)
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                DebugLogManager.logError("FGS", "updateLocationTrackingMode falhou", e)
             }
         }
 
@@ -173,23 +180,64 @@ class BajajForegroundService : Service() {
         return START_STICKY
     }
 
+    private fun canUseLocationFgsType(): Boolean {
+        val hasLoc = checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+            checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (!hasLoc) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val hasBg = checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED
+            if (hasBg) return true
+            val procInfo = ActivityManager.RunningAppProcessInfo()
+            ActivityManager.getMyMemoryState(procInfo)
+            return procInfo.importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+        }
+        return true
+    }
+
     private fun startForegroundCompat(notification: Notification) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             var types = 0
             if (canStartConnectedDeviceFgs(this)) {
                 types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
             }
-            val hasLoc = checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
-                checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-            if (isLocationModeActive && hasLoc) {
+            if (isLocationModeActive && canUseLocationFgsType()) {
                 types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
             }
             if (types != 0) {
-                startForeground(NOTIFICATION_ID, notification, types)
-                return
+                try {
+                    startForeground(NOTIFICATION_ID, notification, types)
+                    return
+                } catch (se: SecurityException) {
+                    if ((types and ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION) != 0) {
+                        DebugLogManager.logError("FGS", "Fallback sem type=location (background/permissão)", se)
+                        isLocationModeActive = false
+                        val fallbackTypes = types and ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION.inv()
+                        try {
+                            if (fallbackTypes != 0) {
+                                startForeground(NOTIFICATION_ID, notification, fallbackTypes)
+                            } else {
+                                startForeground(NOTIFICATION_ID, notification)
+                            }
+                            return
+                        } catch (inner: Exception) {
+                            DebugLogManager.logError("FGS", "Fallback startForeground falhou", inner)
+                            return
+                        }
+                    } else {
+                        DebugLogManager.logError("FGS", "startForeground SecurityException", se)
+                        return
+                    }
+                } catch (e: Exception) {
+                    DebugLogManager.logError("FGS", "startForeground falhou", e)
+                    return
+                }
             }
         }
-        startForeground(NOTIFICATION_ID, notification)
+        try {
+            startForeground(NOTIFICATION_ID, notification)
+        } catch (e: Exception) {
+            DebugLogManager.logError("FGS", "startForeground legacy falhou", e)
+        }
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {

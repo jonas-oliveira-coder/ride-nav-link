@@ -264,6 +264,18 @@ enum class PanelAlertMode(
     }
 }
 
+enum class HomeRoutineActionMode(val id: String, val label: String) {
+    MAPS_ONLY("maps_only", "Somente Google Maps"),
+    GOOGLE_HOME_AND_MAPS("google_home_and_maps", "Rotina Google Home + Google Maps"),
+    GOOGLE_HOME_ONLY("google_home_only", "Somente Rotina Google Home");
+
+    companion object {
+        fun fromId(id: String?): HomeRoutineActionMode {
+            return values().firstOrNull { it.id == id } ?: MAPS_ONLY
+        }
+    }
+}
+
 class AppPreferences(context: Context) {
 
     private val prefs: SharedPreferences =
@@ -284,6 +296,8 @@ class AppPreferences(context: Context) {
         private const val KEY_AUTO_SMS_ON_REJECT = "auto_sms_on_reject"
         private const val KEY_QUICK_REPLY_SMS = "quick_reply_sms_text"
         private const val KEY_HOME_NAV_QUERY = "home_navigation_query"
+        private const val KEY_HOME_ROUTINE_MODE = "home_routine_action_mode"
+        private const val KEY_HOME_ROUTINE_WEBHOOK = "home_routine_webhook_url"
         private const val KEY_PREFERRED_MEDIA_PKG = "preferred_media_package"
         private const val KEY_RIDER_NAME = "rider_profile_name"
         private const val KEY_ODOMETER_METERS = "odometer_meters_str"
@@ -303,6 +317,7 @@ class AppPreferences(context: Context) {
         private const val KEY_MAINTENANCE_FEATURES_ENABLED = "maintenance_features_enabled"
         private const val KEY_LAST_NOTIFIED_MILESTONE_KM = "last_notified_milestone_km"
         private const val KEY_LAST_NOTIFIED_TIER = "last_notified_tier"
+        private const val KEY_DEBUG_LOGGING_ENABLED = "debug_logging_enabled"
 
         const val DEFAULT_QUICK_REPLY_SMS = "Estou pilotando, ligo assim que possível."
 
@@ -444,6 +459,26 @@ class AppPreferences(context: Context) {
         prefs.edit().apply {
             if (cleaned.isEmpty()) remove(KEY_HOME_NAV_QUERY)
             else putString(KEY_HOME_NAV_QUERY, cleaned)
+        }.apply()
+    }
+
+    fun getHomeRoutineActionMode(): HomeRoutineActionMode {
+        return HomeRoutineActionMode.fromId(prefs.getString(KEY_HOME_ROUTINE_MODE, null))
+    }
+
+    fun setHomeRoutineActionMode(mode: HomeRoutineActionMode) {
+        prefs.edit().putString(KEY_HOME_ROUTINE_MODE, mode.id).apply()
+    }
+
+    fun getHomeRoutineWebhookUrl(): String {
+        return prefs.getString(KEY_HOME_ROUTINE_WEBHOOK, "")?.trim().orEmpty()
+    }
+
+    fun setHomeRoutineWebhookUrl(url: String) {
+        val cleaned = url.trim()
+        prefs.edit().apply {
+            if (cleaned.isEmpty()) remove(KEY_HOME_ROUTINE_WEBHOOK)
+            else putString(KEY_HOME_ROUTINE_WEBHOOK, cleaned)
         }.apply()
     }
 
@@ -623,5 +658,11 @@ class AppPreferences(context: Context) {
 
     fun setMaintenanceFeaturesEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_MAINTENANCE_FEATURES_ENABLED, enabled).apply()
+    }
+
+    fun isDebugLoggingEnabled(): Boolean = prefs.getBoolean(KEY_DEBUG_LOGGING_ENABLED, false)
+
+    fun setDebugLoggingEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_DEBUG_LOGGING_ENABLED, enabled).apply()
     }
 }

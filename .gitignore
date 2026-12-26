@@ -29,6 +29,9 @@ Thumbs.db
 *.log
 *.tmp
 *.bak
+ridenav_debug*.txt
+*_debug_*.txt
+docs/superpowers/
 
 # Fastlane / Captures
 fastlane/report.xml

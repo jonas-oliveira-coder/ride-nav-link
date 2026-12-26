@@ -8,6 +8,7 @@ import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
@@ -20,10 +21,17 @@ import android.util.TypedValue
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.animation.DecelerateInterpolator
+import android.view.animation.LinearInterpolator
+import android.view.animation.OvershootInterpolator
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 enum class M3TypeRole(val sizeSp: Float, val bold: Boolean, val family: String) {
     DISPLAY_NUMERAL(36f, true, "sans-serif-medium"),
@@ -608,6 +616,160 @@ class M3SwitchView(
 
     override fun onDetachedFromWindow() {
         animator?.cancel()
+        super.onDetachedFromWindow()
+    }
+}
+
+class M3ExpressiveLoadingIndicator(
+    context: Context,
+    private val scheme: M3ColorScheme,
+    private val sizeDp: Int = 48,
+    private val contained: Boolean = true
+) : View(context) {
+
+    private val density = resources.displayMetrics.density
+    private val sizePx = (sizeDp.coerceIn(24, 240) * density)
+    private val containerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = scheme.primaryContainer
+    }
+    private val shapePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = if (contained) scheme.onPrimaryContainer else scheme.primary
+    }
+    private val morphPath = Path()
+    private val stepInterpolator = OvershootInterpolator(1.1f)
+    private var animProgress = 0f
+    private var animator: ValueAnimator? = null
+
+    private companion object {
+        const val SAMPLES = 96
+        const val SHAPE_COUNT = 7
+
+        val shapeProfiles: Array<FloatArray> by lazy {
+            val twoPi = 2.0 * PI
+            Array(SHAPE_COUNT) { shapeIdx ->
+                FloatArray(SAMPLES) { i ->
+                    val theta = (i.toDouble() / SAMPLES) * twoPi
+                    val r = when (shapeIdx) {
+                        0 -> 0.80 + 0.19 * cos(4.0 * theta) // 4-lobe soft clover
+                        1 -> 0.78 + 0.21 * cos(2.0 * theta) // soft pill / oval
+                        2 -> 0.88 + 0.10 * cos(9.0 * theta) // 9-sided soft cookie
+                        3 -> 0.85 + 0.13 * cos(5.0 * theta) // soft pentagon
+                        4 -> 0.79 + 0.18 * cos(4.0 * theta + PI / 4.0) + 0.03 * cos(8.0 * theta) // soft 4-point star
+                        5 -> 0.86 + 0.12 * cos(6.0 * theta) // 6-sided scallop
+                        else -> {
+                            val c = abs(cos(theta)).pow(3.2)
+                            val s = abs(sin(theta)).pow(3.2)
+                            0.94 / (c + s).coerceAtLeast(1e-4).pow(1.0 / 3.2) // soft squircle
+                        }
+                    }
+                    r.toFloat()
+                }
+            }
+        }
+    }
+
+    init {
+        contentDescription = "Carregando"
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val desiredW = (sizePx + paddingLeft + paddingRight).roundToInt()
+        val desiredH = (sizePx + paddingTop + paddingBottom).roundToInt()
+        setMeasuredDimension(
+            resolveSize(desiredW, widthMeasureSpec),
+            resolveSize(desiredH, heightMeasureSpec)
+        )
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val cx = paddingLeft + (width - paddingLeft - paddingRight) / 2f
+        val cy = paddingTop + (height - paddingTop - paddingBottom) / 2f
+        val outerRadius = sizePx / 2f
+
+        if (contained) {
+            canvas.drawCircle(cx, cy, outerRadius, containerPaint)
+        }
+
+        val activeBaseRadius = sizePx * (38f / 48f) * 0.5f
+        val total = animProgress.coerceIn(0f, SHAPE_COUNT.toFloat())
+        val idxA = total.toInt() % SHAPE_COUNT
+        val idxB = (idxA + 1) % SHAPE_COUNT
+        val rawFrac = total - total.toInt()
+        val easedFrac = stepInterpolator.getInterpolation(rawFrac).coerceIn(0f, 1.08f)
+
+        val profA = shapeProfiles[idxA]
+        val profB = shapeProfiles[idxB]
+        val angleDeg = idxA * (360f / SHAPE_COUNT) + easedFrac * (360f / SHAPE_COUNT) + total * 30f
+
+        morphPath.reset()
+        val twoPi = (2.0 * PI).toFloat()
+        for (i in 0 until SAMPLES) {
+            val theta = (i.toFloat() / SAMPLES) * twoPi
+            val rNorm = profA[i] + (profB[i] - profA[i]) * easedFrac
+            val r = activeBaseRadius * rNorm
+            val x = r * cos(theta)
+            val y = r * sin(theta)
+            if (i == 0) {
+                morphPath.moveTo(x, y)
+            } else {
+                morphPath.lineTo(x, y)
+            }
+        }
+        morphPath.close()
+
+        canvas.save()
+        canvas.translate(cx, cy)
+        canvas.rotate(angleDeg)
+        canvas.drawPath(morphPath, shapePaint)
+        canvas.restore()
+    }
+
+    private fun startAnimationIfNeeded() {
+        if (!isAttachedToWindow || visibility != VISIBLE) return
+        if (!M3Theme.areAnimationsEnabled(context)) {
+            animator?.cancel()
+            animProgress = 0f
+            invalidate()
+            return
+        }
+        if (animator?.isRunning == true) return
+        animator = ValueAnimator.ofFloat(0f, SHAPE_COUNT.toFloat()).apply {
+            duration = 4550L
+            repeatCount = ValueAnimator.INFINITE
+            repeatMode = ValueAnimator.RESTART
+            interpolator = LinearInterpolator()
+            addUpdateListener {
+                animProgress = it.animatedValue as Float
+                invalidate()
+            }
+            start()
+        }
+    }
+
+    private fun stopAnimation() {
+        animator?.cancel()
+        animator = null
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        startAnimationIfNeeded()
+    }
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        if (visibility == VISIBLE) {
+            startAnimationIfNeeded()
+        } else {
+            stopAnimation()
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        stopAnimation()
         super.onDetachedFromWindow()
     }
 }

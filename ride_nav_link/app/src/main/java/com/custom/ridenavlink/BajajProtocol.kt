@@ -154,6 +154,47 @@ object BajajProtocol {
         return if (shouldBlink) toBlinkCode(solid) else solid
     }
 
+    enum class ManeuverDirectionGroup {
+        STRAIGHT,
+        LEFT_SLIGHT,
+        LEFT_TURN,
+        LEFT_SHARP,
+        RIGHT_SLIGHT,
+        RIGHT_TURN,
+        RIGHT_SHARP,
+        UTURN_LEFT,
+        UTURN_RIGHT,
+        ROUNDABOUT_LEFT,
+        ROUNDABOUT_RIGHT,
+        MERGE,
+        DESTINATION,
+        REROUTING,
+        FERRY
+    }
+
+    /**
+     * Groups protocol codes that share the same physical arrow direction on the Bajaj segmented LCD
+     * (verified against NS 160 cluster photos: e.g. Slight/Ramp/Fork/Keep Right all render a 45° right arrow).
+     */
+    fun clusterEquivalentGroup(code: Byte): ManeuverDirectionGroup = when (toSolidCode(code)) {
+        ARROW_STRAIGHT_SOLID -> ManeuverDirectionGroup.STRAIGHT
+        ARROW_SLIGHT_LEFT_SOLID, ARROW_RAMP_LEFT_SOLID, ARROW_FORK_LEFT_SOLID, ARROW_KEEP_LEFT_SOLID -> ManeuverDirectionGroup.LEFT_SLIGHT
+        ARROW_LEFT_SOLID -> ManeuverDirectionGroup.LEFT_TURN
+        ARROW_SHARP_LEFT_SOLID -> ManeuverDirectionGroup.LEFT_SHARP
+        ARROW_SLIGHT_RIGHT_SOLID, ARROW_RAMP_RIGHT_SOLID, ARROW_FORK_RIGHT_SOLID, ARROW_KEEP_RIGHT_SOLID -> ManeuverDirectionGroup.RIGHT_SLIGHT
+        ARROW_RIGHT_SOLID -> ManeuverDirectionGroup.RIGHT_TURN
+        ARROW_SHARP_RIGHT_SOLID -> ManeuverDirectionGroup.RIGHT_SHARP
+        ARROW_UTURN_LEFT_SOLID -> ManeuverDirectionGroup.UTURN_LEFT
+        ARROW_UTURN_RIGHT_SOLID -> ManeuverDirectionGroup.UTURN_RIGHT
+        ARROW_ROUNDABOUT_LEFT_SOLID -> ManeuverDirectionGroup.ROUNDABOUT_LEFT
+        ARROW_ROUNDABOUT_RIGHT_SOLID -> ManeuverDirectionGroup.ROUNDABOUT_RIGHT
+        ARROW_MERGE -> ManeuverDirectionGroup.MERGE
+        ARROW_DESTINATION_SOLID -> ManeuverDirectionGroup.DESTINATION
+        ARROW_WRONG_WAY -> ManeuverDirectionGroup.REROUTING
+        ARROW_FERRY_SOLID, ARROW_FERRY_TRAIN_SOLID -> ManeuverDirectionGroup.FERRY
+        else -> ManeuverDirectionGroup.STRAIGHT
+    }
+
     fun utf8ByteLength(text: String): Int = text.toByteArray(StandardCharsets.UTF_8).size
 
     /**
@@ -267,7 +308,8 @@ object BajajProtocol {
         val packet = ByteArray(48)
 
         val safeDist = distanceMeters.coerceAtLeast(0)
-        val safeTotal = max(safeDist, totalDistanceMeters.coerceAtLeast(0))
+        val hasValidEtd = totalDistanceMeters >= 0
+        val safeTotal = if (hasValidEtd) max(safeDist, totalDistanceMeters) else safeDist
 
         val nextDist = formatDistance(safeDist.toDouble())
         val totalDist = formatDistance(safeTotal.toDouble())
@@ -320,7 +362,7 @@ object BajajProtocol {
         val clampedExit = safeExit.coerceIn(0, 7)
         packet[7] = ((clampedExit shl 4) or (resolvedHours and 0x0F)).toByte()
 
-        // Bytes 8..12: Distância total restante (ETD) + flag de ETD válido (| 4)
+        // Bytes 8..12: Distância total restante (ETD) + bit 2 (| 4) obrigatório de GPS ativo no painel Bajaj (sem ele o painel exibe NO GPS)
         packet[8] = totalDist[4]
         packet[9] = totalDist[3]
         packet[10] = totalDist[2]

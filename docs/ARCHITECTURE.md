@@ -46,11 +46,10 @@ Este documento descreve a organização final do aplicativo Android **RideNav Li
 
 1. **Alertas Viários como Breve Ligação (`detectRoadAlert` → `sendRoadAlertAsBriefCall`):**
    - `MapsNotificationListener.handleMapsNavigationNotification` analisa os textos do Google Maps via `GoogleMapsNotificationParser.detectRoadAlert(...)`.
-   - Quando detectado (polícia, radar, acidente, obra, faixa/via interditada, etc.) e nenhuma ligação real está ativa, `BajajBleManager.sendRoadAlertAsBriefCall` envia o nome do evento em US-ASCII como `CALL_INCOMING` por **4 segundos** e retorna ao estado `CALL_NO_CALL` automaticamente (com cooldown de 45s por tipo).
+   - Quando detectado (polícia, radar, acidente, obra, faixa/via interditada, etc.) e nenhuma ligação real está ativa, `BajajBleManager.sendRoadAlertAsBriefCall` envia o nome do evento em US-ASCII como `CALL_INCOMING` por **10 segundos** e retorna ao estado `CALL_NO_CALL` automaticamente (com cooldown de 45s por tipo).
 2. **Ciclo Inteligente de Notificações de Apps (`sendSmartAppAlert` → `clearSmartAppAlertsIfActive`):**
-   - Ao receber notificação de um app monitorado, `CHAR_ALERTS` pisca o ícone no painel por **6 segundos**.
-   - Em seguida, o piscar é interrompido e o ícone permanece **aceso/estável** enquanto houver notificações pendentes.
-   - Quando o usuário limpa as notificações monitoradas no celular (`onNotificationRemoved`), o app verifica `hasActiveMonitoredAppNotifications` e apaga o ícone do painel automaticamente (`clearPanelAlerts`).
+   - Ao receber notificação de um app monitorado, `CHAR_ALERTS` (`0410`) exibe o aviso diretamente no **ícone de mensagem/SMS** do painel (`ALERT_SMS` para apps de SMS, `ALERT_WHATSAPP` para demais apps), sem usar `CHAR_CALLS` (ícone de chamada perdida).
+   - Quando o usuário limpa as notificações monitoradas no celular (`onNotificationRemoved`), o app verifica `hasActiveMonitoredAppNotifications` e apaga `CHAR_ALERTS` automaticamente sem apagar chamadas perdidas reais.
 3. **Perfis por Geração de Painel (`BikeClusterProfile`):**
    - Ajusta o cálculo de saída de rotatória entre modo **angular de 7 pontas** (LCD Segmentado — Pulsar N160/N250/NS160) e modo **ordinal literal `1..7`** (Dot-Matrix / TFT 5" — Dominar / NS400Z).
 

@@ -311,5 +311,202 @@ class IconShapeClassifierTest {
         drawArrowHead(g, 32.0, 8.0, 0.0, -1.0, 13.0, 10.0)
         assertClassified(BajajProtocol.ARROW_MERGE, g, msg = "Single-Path Symmetric Merge")
     }
+
+    @Test
+    fun testOverlappingPerspectiveRoadAndOutlinedPinDestination() {
+        // Exact Google Maps maneuver_destination_right geometry from screenshot:
+        // Outlined teardrop pin on top-right (x=28..56, y=6..45) with floating center dot,
+        // overlapping horizontally (~10px) with perspective road on bottom-left (x=5..38, y=30..55).
+        fun buildMask(pinOnRight: Boolean): BooleanArray {
+            val g = emptyMask()
+            val pinCx = if (pinOnRight) 42.0 else 21.0
+            for (y in 0 until size) {
+                for (x in 0 until size) {
+                    // Outlined teardrop pin (ring + tapered tip)
+                    val dTop = hypot(x - pinCx, y - 19.0)
+                    if (dTop in 9.5..13.5 && y <= 24) g[y * size + x] = true
+                    if (dTop <= 3.5) g[y * size + x] = true // floating center dot
+                    if (y in 20..44) {
+                        val halfSpan = 12.5 * (1.0 - (y - 20.0) / 24.0)
+                        val dx = kotlin.math.abs(x - pinCx)
+                        if (dx in (halfSpan - 3.2)..(halfSpan + 0.8) && halfSpan >= 0.5) {
+                            g[y * size + x] = true
+                        }
+                    }
+
+                    // Perspective trapezoid road (with dashed center gap) on opposite side, overlapping X
+                    if (y in 31..55) {
+                        val t = (y - 31.0) / 24.0
+                        val roadCx = if (pinOnRight) 21.0 else 42.0
+                        val halfRoad = 6.0 + t * 11.0
+                        val dx = kotlin.math.abs(x - roadCx)
+                        val inDashGap = dx < 2.0 && ((y in 32..36) || (y in 42..46) || (y in 51..55))
+                        if (dx <= halfRoad && !inDashGap) {
+                            g[y * size + x] = true
+                        }
+                    }
+                }
+            }
+            return g
+        }
+
+        assertClassified(
+            BajajProtocol.ARROW_DESTINATION_SOLID,
+            buildMask(pinOnRight = true),
+            msg = "Overlapping Destination Pin Right + Road Left"
+        )
+        assertClassified(
+            BajajProtocol.ARROW_DESTINATION_SOLID,
+            buildMask(pinOnRight = false),
+            msg = "Overlapping Destination Pin Left + Road Right"
+        )
+    }
+
+    @Test
+    fun testCircularBadgeContrastExtraction() {
+        val g = emptyMask()
+        drawCapsule(g, 18.0, 52.0, 18.0, 24.0, 3.6)
+        drawCapsule(g, 18.0, 24.0, 42.0, 24.0, 3.6)
+        drawArrowHead(g, 50.0, 24.0, 1.0, 0.0, 12.0, 9.5)
+
+        val argb = IntArray(size * size)
+        val greenBg = (0xFF shl 24) or (0x0F shl 16) or (0x7B shl 8) or 0x45
+        val whiteFg = (0xFF shl 24) or (0xFF shl 16) or (0xFF shl 8) or 0xFF
+        for (y in 0 until size) {
+            for (x in 0 until size) {
+                val dist = hypot(x - 32.0, y - 32.0)
+                if (dist <= 30.0) {
+                    argb[y * size + x] = if (g[y * size + x]) whiteFg else greenBg
+                } else {
+                    argb[y * size + x] = 0x00000000
+                }
+            }
+        }
+
+        val masks = GoogleMapsIconParser.extractContrastMasksFromPixels(argb, size, size)
+        assertNotNull("Expected circular badge contrast extraction to succeed", masks)
+        assertClassified(BajajProtocol.ARROW_RIGHT_SOLID, masks!!.primaryMask, masks.secondaryMask, msg = "Circular Badge Turn Right")
+    }
+
+    @Test
+    fun testAntiAliasedSinglePathArrowNotMisclassifiedAsDualTone() {
+        val primary = emptyMask()
+        drawCapsule(primary, 18.0, 56.0, 18.0, 24.0, 3.8)
+        drawCapsule(primary, 18.0, 24.0, 44.0, 24.0, 3.8)
+        drawArrowHead(primary, 52.0, 24.0, 1.0, 0.0, 13.0, 10.0)
+
+        // Add 1px anti-aliasing halo around primary pixels
+        val rawSecondary = emptyMask()
+        for (y in 1 until size - 1) {
+            for (x in 1 until size - 1) {
+                val idx = y * size + x
+                if (primary[idx]) continue
+                if (primary[idx - 1] || primary[idx + 1] || primary[idx - size] || primary[idx + size]) {
+                    rawSecondary[idx] = true
+                }
+            }
+        }
+
+        val cleanedSecondary = GoogleMapsIconParser.stripAntiAliasingHalo(primary, rawSecondary, size, size)
+        assertClassified(BajajProtocol.ARROW_RIGHT_SOLID, primary, cleanedSecondary, msg = "AA Halo Stripped Turn Right")
+    }
+
+    @Test
+    fun testManeuverDepartDashedStraightArrow() {
+        val g = emptyMask()
+        drawCapsule(g, 32.0, 40.0, 32.0, 16.0, 3.8)
+        drawArrowHead(g, 32.0, 8.0, 0.0, -1.0, 14.0, 11.0)
+        // Two dashed ticks at bottom (like maneuver_depart)
+        drawCapsule(g, 32.0, 46.0, 32.0, 48.0, 3.5)
+        drawCapsule(g, 32.0, 54.0, 32.0, 56.0, 3.5)
+        assertClassified(BajajProtocol.ARROW_STRAIGHT_SOLID, g, msg = "Depart Dashed Straight")
+    }
+
+    @Test
+    fun testShiftedRoundaboutDualToneExitDetection() {
+        val primary = emptyMask()
+        val secondary = emptyMask()
+        val cx = 24.0
+        val cy = 36.0
+        for (y in 0 until size) {
+            for (x in 0 until size) {
+                val d = hypot(x - cx, y - cy)
+                if (d in 9.5..13.5) {
+                    secondary[y * size + x] = true
+                }
+            }
+        }
+        // Bottom entry stem + solid exit arrow at 3:00 (90° right -> spoke 2)
+        drawCapsule(primary, cx, 48.0, cx, 58.0, 3.0)
+        drawCapsule(primary, cx + 11.0, cy, 52.0, cy, 3.0)
+        drawArrowHead(primary, 57.0, cy, 1.0, 0.0, 10.0, 7.5)
+
+        val full = BooleanArray(size * size) { i -> primary[i] || secondary[i] }
+        val res = GoogleMapsIconParser.detectRoundaboutFromMask(
+            fgMask = full,
+            primaryMask = primary,
+            gridW = size,
+            minX = 8,
+            maxX = 58,
+            minY = 18,
+            maxY = 58,
+            counterClockwise = true
+        )
+        assertNotNull("Expected shifted roundabout detection", res)
+        assertEquals(BajajProtocol.ARROW_ROUNDABOUT_LEFT_SOLID, res!!.maneuverCode)
+        assertEquals(2, res.roundaboutExit)
+    }
+
+    private fun maskFromRows32(rows: IntArray): BooleanArray {
+        val out = BooleanArray(size * size)
+        for (y in 0 until 32) {
+            val r = rows[y]
+            for (x in 0 until 32) {
+                if (((r ushr (31 - x)) and 1) != 0) {
+                    val gx = x * 2
+                    val gy = y * 2
+                    out[gy * size + gx] = true
+                    out[gy * size + gx + 1] = true
+                    out[(gy + 1) * size + gx] = true
+                    out[(gy + 1) * size + gx + 1] = true
+                }
+            }
+        }
+        return out
+    }
+
+    @Test
+    fun testApkOffRampSlightAndSharpDoNotFallbackToStraight() {
+        val slightRight = maskFromRows32(
+            intArrayOf(0x00000000, 0x0007FFC0, 0x000FFFC0, 0x000FFFC0, 0x000FFFC0, 0x0007FFC0, 0x00003FC0, 0x00003FC0, 0x00007FC0, 0x0000FFC0, 0x0003F3C0, 0x0003E3C0, 0x0007C3C0, 0x000FC3C0, 0x003F03C0, 0x003E01C0, 0x003C0000, 0x007C0000, 0x00F00000, 0x01F00000, 0x01E00000, 0x03C00000, 0x03C00000, 0x03C00000, 0x03C00000, 0x03C00000, 0x03C00000, 0x03C00000, 0x03C00000, 0x03C00000, 0x00000000, 0x00000000)
+        )
+        assertClassified(BajajProtocol.ARROW_SLIGHT_RIGHT_SOLID, slightRight, msg = "APK off_ramp_slight_right")
+
+        val sharpLeft = maskFromRows32(
+            intArrayOf(0x00000000, 0x00000000, 0x00000000, 0x000007C0, 0x00003FF8, 0x00003FFC, 0x00007EFC, 0x0000FC3C, 0x0003F03C, 0x0003E03C, 0x3807C03C, 0x7C0FC03C, 0x7C3F003C, 0x7C3E003C, 0x7C7C003C, 0x7CFC003C, 0x7FF0003C, 0x7FE0003C, 0x7FC0003C, 0x7FC0003C, 0x7FFE003C, 0x7FFF003C, 0x7FFF003C, 0x7FFF003C, 0x0000003C, 0x0000003C, 0x0000003C, 0x0000003C, 0x0000003C, 0x00000000, 0x00000000, 0x00000000)
+        )
+        assertClassified(BajajProtocol.ARROW_SHARP_LEFT_SOLID, sharpLeft, msg = "APK off_ramp_sharp_left")
+    }
+
+    @Test
+    fun testApkOnRampNormalRightAndLeft() {
+        val rampRight = maskFromRows32(
+            intArrayOf(0x00000000, 0x00000000, 0x00000000, 0x00000400, 0x00000F00, 0x00000F80, 0x00000780, 0x000003E0, 0x000001F0, 0x000000F0, 0x03FFFFFC, 0x0FFFFFFC, 0x0FFFFFFC, 0x1F0000F8, 0x3E0000F0, 0x3C0001F0, 0x780003C0, 0x78000780, 0x78000F80, 0x78000E00, 0x78000400, 0x78000000, 0x78000000, 0x78000000, 0x78000000, 0x78000000, 0x78000000, 0x78000000, 0x78000000, 0x00000000, 0x00000000, 0x00000000)
+        )
+        assertClassified(BajajProtocol.ARROW_RAMP_RIGHT_SOLID, rampRight, msg = "APK on_ramp_normal_right")
+
+        val rampLeft = maskFromRows32(
+            intArrayOf(0x00000000, 0x00000000, 0x00000000, 0x00200000, 0x00F00000, 0x01F00000, 0x01E00000, 0x07C00000, 0x0F800000, 0x0F000000, 0x3FFFFFC0, 0x7FFFFFF0, 0x7FFFFFF0, 0x1F0000F8, 0x0F00007C, 0x0F80003C, 0x03C0001C, 0x01E0001C, 0x01F0001C, 0x0070001C, 0x0020001C, 0x0000001C, 0x0000001C, 0x0000001C, 0x0000001C, 0x0000001C, 0x0000001C, 0x0000001C, 0x0000001C, 0x00000000, 0x00000000, 0x00000000)
+        )
+        assertClassified(BajajProtocol.ARROW_RAMP_LEFT_SOLID, rampLeft, msg = "APK on_ramp_normal_left")
+    }
+
+    @Test
+    fun testApkFerryBoatIcon() {
+        val ferryBoat = maskFromRows32(
+            intArrayOf(0x00000000, 0x000FF000, 0x000FF000, 0x000FF000, 0x000FF000, 0x01FFFF80, 0x03FFFFC0, 0x07FFFFE0, 0x070000E0, 0x070000E0, 0x070000E0, 0x0707E0E0, 0x071FF8E0, 0x07FE7FE0, 0x07F81FE0, 0x1F8001F8, 0x1E000078, 0x1C000038, 0x1C000038, 0x0C200430, 0x0E700E70, 0x0EF81F70, 0x07FE7FE0, 0x078FF1E0, 0x0787E1E0, 0x00000000, 0x00000000, 0x00F81F00, 0x1FFFFFF8, 0x1FDFFBF8, 0x00000000, 0x00000000)
+        )
+        assertClassified(BajajProtocol.ARROW_FERRY_SOLID, ferryBoat, msg = "APK ferry_boat")
+    }
 }
 

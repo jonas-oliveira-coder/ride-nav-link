@@ -8,6 +8,8 @@ import android.app.Activity
 import android.app.DatePickerDialog
 import android.app.Dialog
 import android.bluetooth.BluetoothDevice
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentSender
@@ -15,6 +17,7 @@ import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.PorterDuff
+import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.net.Uri
@@ -45,7 +48,6 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import android.widget.Toast
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
@@ -54,7 +56,9 @@ import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
 import java.util.Locale
 import kotlin.math.ceil
 
@@ -63,6 +67,7 @@ class MainActivity : Activity() {
     companion object {
         private const val KEY_ACTIVE_TAB = "active_tab"
         private const val KEY_SCROLL_Y = "scroll_y"
+        private const val REQ_EXPORT_DEBUG_LOGS = 4091
     }
 
     private lateinit var app: BajajBridgeApp
@@ -223,6 +228,8 @@ class MainActivity : Activity() {
     private lateinit var diagAlertText: TextView
     private lateinit var diagControlsText: TextView
     private lateinit var diagBleText: TextView
+    private lateinit var debugLoggingSwitch: M3SwitchView
+    private lateinit var debugLoggingSubtitleText: TextView
 
     private val navTabLabels = mutableListOf<TextView>()
     private val navTabPills = mutableListOf<LinearLayout>()
@@ -299,6 +306,7 @@ class MainActivity : Activity() {
             if (!showWelcomeNoticeDialogIfNeeded()) {
                 showAlwaysLocationPromptIfNeeded()
             }
+            handleIncomingDeepLink(intent)
         }
     }
 
@@ -310,9 +318,22 @@ class MainActivity : Activity() {
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
         setIntent(intent)
+        handleIncomingDeepLink(intent)
         val requestedTab = intent?.getIntExtra(MaintenanceManager.EXTRA_OPEN_TAB, -1) ?: -1
         if (requestedTab in 0..1 && activeTabIndex != requestedTab) {
             switchTab(requestedTab)
+        }
+    }
+
+    private fun handleIncomingDeepLink(intent: Intent?) {
+        val data = intent?.data ?: return
+        if (data.scheme == "ridenavlink" && data.host == "home") {
+            val query = data.getQueryParameter("q")?.trim().orEmpty()
+            if (query.isNotEmpty()) {
+                preferences.setHomeNavigationQuery(query)
+            }
+            bleManager.triggerTakeMeHomeAction()
+            toast("Rotina \"Ir para casa\" acionada")
         }
     }
 
@@ -1146,7 +1167,7 @@ class MainActivity : Activity() {
         scanDevicesButtonLabel = scanDevicesButton.getChildAt(1) as TextView
         parent.addView(scanDevicesButton)
 
-        addSectionHeader(parent, "Navegação (Google Maps)")
+        addSectionHeader(parent, "Navegação e alertas")
         val mapsCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(16), dp(16), dp(16))
@@ -1241,7 +1262,7 @@ class MainActivity : Activity() {
         mapsCard.addView(createHorizontalHairline())
         val roadAlertsPair = createM3SwitchRow(
             title = "Alertas de trânsito e polícia (Maps)",
-            subtitle = "Exibe polícia, radar, acidente e obras como breve chamada (4s) no painel",
+            subtitle = "Exibe polícia, radar, acidente e obras como breve chamada (10s) no painel",
             iconRes = R.drawable.ic_warning,
             checked = preferences.isMapsRoadAlertsEnabled(),
             contentDesc = "Ativar alertas de trânsito, radar e polícia do Google Maps no painel"
@@ -1252,96 +1273,10 @@ class MainActivity : Activity() {
         }
         mapsRoadAlertsSwitch = roadAlertsPair.second
         mapsCard.addView(roadAlertsPair.first)
-        parent.addView(mapsCard)
-
-        // ---------------------------------------------------------------------
-        // MODELO DA MOTO (Select M3)
-        // ---------------------------------------------------------------------
-        addSectionHeader(parent, "Modelo da moto")
-        val bikeModelCard = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(68)
-            setPadding(dp(14), dp(12), dp(14), dp(12))
-            background = M3Theme.interactiveSurface(
-                context = this@MainActivity,
-                bgColor = scheme.surfaceContainerLow,
-                radiusPx = dp(16).toFloat(),
-                rippleColor = scheme.rippleOnSurface,
-                focusStrokeColor = scheme.primary,
-                normalStrokeColor = scheme.outlineVariant,
-                normalStrokeWidthPx = dp(1)
-            )
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, dp(8)) }
-            isClickable = true
-            isFocusable = true
-            contentDescription = "Selecionar modelo da moto Bajaj"
-            setOnClickListener { openBikeModelSelectorDialog() }
-        }
-        applyTactileFeedback(bikeModelCard)
-
-        val bikeBadge = FrameLayout(this).apply {
-            background = M3Theme.roundedSurface(scheme.primaryContainer, dp(12).toFloat())
-            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply {
-                setMargins(0, 0, dp(12), 0)
-            }
-        }
-        val bikeBadgeIcon = M3Theme.makeTintedIcon(this, R.drawable.ic_two_wheeler, 20, scheme.onPrimaryContainer)
-        bikeBadgeIcon.layoutParams = FrameLayout.LayoutParams(dp(20), dp(20)).apply { gravity = Gravity.CENTER }
-        bikeBadge.addView(bikeBadgeIcon)
-        bikeModelCard.addView(bikeBadge)
-
-        val bikeSelectCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f).apply {
-                setMargins(0, 0, dp(10), 0)
-            }
-        }
-        bikeSelectCol.addView(TextView(this).apply {
-            text = "Modelo selecionado"
-            M3Theme.applyRole(this, M3TypeRole.LABEL_MEDIUM, scheme.onSurfaceVariant)
-            maxLines = 1
-        })
-        bikeModelSummaryText = TextView(this).apply {
-            text = preferences.getBikeModel().displayName
-            M3Theme.applyType(this, 15f, bold = true, color = scheme.onSurface)
-            maxLines = 2
-            ellipsize = TextUtils.TruncateAt.END
-            setPadding(0, dp(2), 0, 0)
-        }
-        bikeSelectCol.addView(bikeModelSummaryText)
-        bikeModelCard.addView(bikeSelectCol)
-
-        val dropdownPill = FrameLayout(this).apply {
-            background = M3Theme.roundedSurface(scheme.surfaceContainerHigh, dp(16).toFloat())
-            layoutParams = LinearLayout.LayoutParams(dp(32), dp(32))
-        }
-        val dropdownIcon = M3Theme.makeTintedIcon(this, R.drawable.ic_expand_more, 20, scheme.onSurfaceVariant)
-        dropdownIcon.layoutParams = FrameLayout.LayoutParams(dp(20), dp(20)).apply { gravity = Gravity.CENTER }
-        dropdownPill.addView(dropdownIcon)
-        bikeModelCard.addView(dropdownPill)
-        parent.addView(bikeModelCard)
-
-        // ---------------------------------------------------------------------
-        // NOTIFICAÇÕES DE APPS NO PAINEL (Aplicativos permitidos)
-        // ---------------------------------------------------------------------
-        addSectionHeader(parent, "Notificações no painel")
-
-        val appSelectorCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = M3Theme.roundedSurface(scheme.surfaceContainerLow, dp(16).toFloat())
-            clipToOutline = true
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, dp(8)) }
-        }
+        mapsCard.addView(createHorizontalHairline())
 
         val selectorRow = createListActionRow(
-            title = "Aplicativos permitidos",
+            title = "Aplicativos permitidos no painel",
             subtitle = "Carregando aplicativos...",
             iconRes = R.drawable.ic_apps,
             iconTint = scheme.onSurfaceVariant
@@ -1350,167 +1285,8 @@ class MainActivity : Activity() {
         }
         val selectorTextCol = selectorRow.getChildAt(1) as LinearLayout
         selectedAppsSummaryText = selectorTextCol.getChildAt(1) as TextView
-        appSelectorCard.addView(selectorRow)
-        parent.addView(appSelectorCard)
-
-        // ---------------------------------------------------------------------
-        // CONFIGURAÇÕES RECOMENDADAS (Segundo plano, Bateria, Permissões)
-        // ---------------------------------------------------------------------
-        addSectionHeader(parent, "Configurações recomendadas")
-        val recommendedCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = M3Theme.roundedSurface(scheme.surfaceContainerLow, dp(16).toFloat())
-            clipToOutline = true
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, dp(8)) }
-        }
-
-        val autoStartRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(64)
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-            background = M3Theme.interactiveSurface(
-                context = this@MainActivity,
-                bgColor = Color.TRANSPARENT,
-                radiusPx = 0f,
-                rippleColor = scheme.rippleOnSurface,
-                focusStrokeColor = scheme.primary
-            )
-            isClickable = true
-            isFocusable = true
-        }
-        val autoIcon = M3Theme.makeTintedIcon(this, R.drawable.ic_sync, 22, scheme.onSurfaceVariant)
-        (autoIcon.layoutParams as LinearLayout.LayoutParams).setMargins(0, 0, dp(14), 0)
-        autoStartRow.addView(autoIcon)
-
-        val autoTextCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f).apply {
-                setMargins(0, 0, dp(10), 0)
-            }
-        }
-        autoTextCol.addView(TextView(this).apply {
-            text = "Iniciar e rodar em segundo plano"
-            M3Theme.applyType(this, 15f, bold = true, color = scheme.onSurface)
-            maxLines = 2
-            ellipsize = TextUtils.TruncateAt.END
-        })
-        autoStartSubtitleText = TextView(this).apply {
-            M3Theme.applyType(this, 13f, bold = false, color = scheme.onSurfaceVariant)
-            maxLines = 2
-            ellipsize = TextUtils.TruncateAt.END
-            setPadding(0, dp(2), 0, 0)
-        }
-        autoTextCol.addView(autoStartSubtitleText)
-        autoStartRow.addView(autoTextCol)
-
-        autoStartSwitch = M3SwitchView(this, scheme).apply {
-            isChecked = preferences.isAutoStartEnabled()
-            contentDescription = "Ativar execução contínua em segundo plano"
-            setOnCheckedChangeListener { _, checked ->
-                preferences.setAutoStartEnabled(checked)
-                if (checked) {
-                    BajajForegroundService.startService(this@MainActivity)
-                    if (checkBlePermissions()) {
-                        bleManager.tryAutoConnectPinned(preferPassiveAutoConnect = true)
-                    }
-                    toast("Início automático e segundo plano ativados")
-                } else {
-                    stopService(Intent(this@MainActivity, BajajForegroundService::class.java))
-                    toast("Segundo plano contínuo pausado")
-                }
-                refreshDiagnosticsUi()
-            }
-        }
-        autoStartRow.addView(autoStartSwitch)
-        autoStartRow.setOnClickListener { autoStartSwitch.toggle() }
-        recommendedCard.addView(autoStartRow)
-        recommendedCard.addView(createHorizontalHairline())
-
-        val batteryRow = createRecommendedRow(
-            title = "Bateria sem restrições",
-            iconRes = R.drawable.ic_battery,
-            iconTint = scheme.onSurfaceVariant
-        ) {
-            openBatteryOptimizationSettings(openDetailsIfAlreadyIgnored = true)
-        }
-        recBatteryStatusText = batteryRow.second
-        recBatteryIcon = batteryRow.third
-        recommendedCard.addView(batteryRow.first)
-        recommendedCard.addView(createHorizontalHairline())
-
-        val listenerRow = createRecommendedRow(
-            title = "Notificações, Maps e WhatsApp",
-            iconRes = R.drawable.ic_notifications,
-            iconTint = scheme.onSurfaceVariant
-        ) {
-            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-        }
-        recListenerStatusText = listenerRow.second
-        recListenerIcon = listenerRow.third
-        recommendedCard.addView(listenerRow.first)
-        recommendedCard.addView(createHorizontalHairline())
-
-        val contactsRow = createRecommendedRow(
-            title = "Nome do contato nas ligações",
-            iconRes = R.drawable.ic_phone_call,
-            iconTint = scheme.onSurfaceVariant
-        ) {
-            if (hasCallAndContactPermissions()) {
-                toast("Permissões de chamadas e contatos já estão ativas")
-            } else {
-                requestCallAndContactPermissions()
-            }
-        }
-        recContactsStatusText = contactsRow.second
-        recContactsIcon = contactsRow.third
-        recommendedCard.addView(contactsRow.first)
-        recommendedCard.addView(createHorizontalHairline())
-
-        val smsCtrlRow = createRecommendedRow(
-            title = "Atender chamadas e SMS pelo guidão",
-            iconRes = R.drawable.ic_sms,
-            iconTint = scheme.onSurfaceVariant
-        ) {
-            if (hasSmsAndCallControlPermissions()) {
-                toast("Permissões de atendimento e SMS já estão ativas")
-            } else {
-                requestSmsAndCallControlPermissions()
-            }
-        }
-        recSmsAndControlsStatusText = smsCtrlRow.second
-        recSmsAndControlsIcon = smsCtrlRow.third
-        recommendedCard.addView(smsCtrlRow.first)
-        recommendedCard.addView(createHorizontalHairline())
-
-        val locationRow = createRecommendedRow(
-            title = "Localização o tempo todo (GPS)",
-            iconRes = R.drawable.ic_location_pin,
-            iconTint = scheme.onSurfaceVariant
-        ) {
-            if (hasAlwaysLocationPermission()) {
-                toast("Localização o tempo todo já está ativa")
-            } else {
-                requestAlwaysLocationPermission()
-            }
-        }
-        recLocationStatusText = locationRow.second
-        recLocationIcon = locationRow.third
-        recommendedCard.addView(locationRow.first)
-        recommendedCard.addView(createHorizontalHairline())
-
-        recommendedCard.addView(createListActionRow(
-            title = "Configurações do app no sistema",
-            subtitle = "Em alguns celulares, defina Bateria como Irrestrito",
-            iconRes = R.drawable.ic_nav_settings,
-            iconTint = scheme.onSurfaceVariant
-        ) {
-            openAppDetailsSettings()
-        })
-        parent.addView(recommendedCard)
+        mapsCard.addView(selectorRow)
+        parent.addView(mapsCard)
 
         // ---------------------------------------------------------------------
         // CONTROLES DO GUIDÃO, MÍDIA E SMS (Somente modelos compatíveis)
@@ -1625,6 +1401,71 @@ class MainActivity : Activity() {
         integrationsCard.addView(homeNavRow)
         integrationsCard.addView(createHorizontalHairline())
 
+        lateinit var homeRoutineModeSubtitle: TextView
+        val homeRoutineModeRow = createListActionRow(
+            title = "Ação \"Ir para casa\"",
+            subtitle = preferences.getHomeRoutineActionMode().label,
+            iconRes = R.drawable.ic_apps,
+            iconTint = scheme.onSurfaceVariant
+        ) {
+            val modes = HomeRoutineActionMode.values()
+            val labels = modes.map { it.label }.toTypedArray()
+            val currentIdx = modes.indexOf(preferences.getHomeRoutineActionMode()).coerceAtLeast(0)
+            android.app.AlertDialog.Builder(this)
+                .setTitle("Ação do botão \"Ir para casa\"")
+                .setSingleChoiceItems(labels, currentIdx) { dialog, which ->
+                    val chosen = modes[which]
+                    preferences.setHomeRoutineActionMode(chosen)
+                    homeRoutineModeSubtitle.text = chosen.label
+                    dialog.dismiss()
+                    toast("Modo salvo: ${chosen.label}")
+                }
+                .setNegativeButton("Cancelar", null)
+                .show()
+        }
+        homeRoutineModeSubtitle = (homeRoutineModeRow.getChildAt(1) as LinearLayout).getChildAt(1) as TextView
+        integrationsCard.addView(homeRoutineModeRow)
+        integrationsCard.addView(createHorizontalHairline())
+
+        lateinit var homeWebhookSubtitle: TextView
+        val homeWebhookRow = createListActionRow(
+            title = "Webhook da Rotina (Google Home)",
+            subtitle = preferences.getHomeRoutineWebhookUrl().ifBlank { "Opcional: sem URL (abre Assistente/Google Home)" },
+            iconRes = R.drawable.ic_sync,
+            iconTint = scheme.onSurfaceVariant
+        ) {
+            openTextSettingDialog(
+                title = "Webhook da Rotina (Google Home)",
+                subtitle = "URL HTTP/HTTPS (ex.: Home Assistant, IFTTT, Voice Monkey) disparada em segundo plano ao acionar Ir para casa. Deixe vazio para abrir o Assistente/Google Home.",
+                fieldHint = "https://...",
+                initialValue = preferences.getHomeRoutineWebhookUrl(),
+                neutralText = "Limpar"
+            ) { newUrl ->
+                preferences.setHomeRoutineWebhookUrl(newUrl)
+                homeWebhookSubtitle.text = newUrl.ifBlank { "Opcional: sem URL (abre Assistente/Google Home)" }
+                toast(if (newUrl.isBlank()) "Webhook removido" else "Webhook salvo")
+            }
+        }
+        homeWebhookSubtitle = (homeWebhookRow.getChildAt(1) as LinearLayout).getChildAt(1) as TextView
+        integrationsCard.addView(homeWebhookRow)
+        integrationsCard.addView(createHorizontalHairline())
+
+        val atalhoRow = createListActionRow(
+            title = "Atalho",
+            subtitle = "Abrir Google Home (rotina)",
+            iconRes = R.drawable.ic_apps,
+            iconTint = scheme.onSurfaceVariant
+        ) {
+            val launchIntent = packageManager.getLaunchIntentForPackage("com.google.android.apps.chromecast.app")
+            if (launchIntent != null) {
+                startActivity(launchIntent)
+            } else {
+                toast("Google Home não encontrado neste aparelho")
+            }
+        }
+        integrationsCard.addView(atalhoRow)
+        integrationsCard.addView(createHorizontalHairline())
+
         val mediaPkgRow = createListActionRow(
             title = "Player padrão de música",
             subtitle = resolveMediaPackageDisplay(preferences.getPreferredMediaPackage()),
@@ -1697,15 +1538,23 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, 0, 0, dp(12))
         }
-        val bikeIcon = M3Theme.makeTintedIcon(
-            this,
-            R.drawable.ic_two_wheeler,
-            24,
-            if (isConnectedToPinned) scheme.tertiary else scheme.primary
-        ).apply {
-            (layoutParams as LinearLayout.LayoutParams).setMargins(0, 0, dp(12), 0)
+        val leadView: View = if (isConnectingPinned) {
+            M3ExpressiveLoadingIndicator(this, scheme, sizeDp = 32, contained = true).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(32), dp(32)).apply {
+                    setMargins(0, 0, dp(12), 0)
+                }
+            }
+        } else {
+            M3Theme.makeTintedIcon(
+                this,
+                R.drawable.ic_two_wheeler,
+                24,
+                if (isConnectedToPinned) scheme.tertiary else scheme.primary
+            ).apply {
+                (layoutParams as LinearLayout.LayoutParams).setMargins(0, 0, dp(12), 0)
+            }
         }
-        infoRow.addView(bikeIcon)
+        infoRow.addView(leadView)
 
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1824,6 +1673,7 @@ class MainActivity : Activity() {
     private fun showDeviceEmptyState(
         message: String,
         actionLabel: String? = null,
+        isLoading: Boolean = false,
         onAction: (() -> Unit)? = null
     ) {
         lastDeviceListSignature = null
@@ -1837,9 +1687,18 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val btIcon = M3Theme.makeTintedIcon(this, R.drawable.ic_bluetooth, 20, scheme.onSurfaceVariant)
-        (btIcon.layoutParams as LinearLayout.LayoutParams).setMargins(0, 0, dp(12), 0)
-        row.addView(btIcon)
+        val leadIndicator: View = if (isLoading) {
+            M3ExpressiveLoadingIndicator(this, scheme, sizeDp = 36, contained = true).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply {
+                    setMargins(0, 0, dp(12), 0)
+                }
+            }
+        } else {
+            M3Theme.makeTintedIcon(this, R.drawable.ic_bluetooth, 20, scheme.onSurfaceVariant).apply {
+                (layoutParams as LinearLayout.LayoutParams).setMargins(0, 0, dp(12), 0)
+            }
+        }
+        row.addView(leadIndicator)
 
         val msgText = TextView(this).apply {
             text = message
@@ -2661,18 +2520,33 @@ class MainActivity : Activity() {
         dialogContent.addView(presetScroll)
 
         val scroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 dp(320)
             )
         }
         val listContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val loadingTv = TextView(this).apply {
-            text = "Carregando aplicativos instalados..."
-            M3Theme.applyType(this, 14f, bold = false, color = scheme.onSurfaceVariant)
-            setPadding(dp(4), dp(16), dp(4), dp(16))
+        val loadingWrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(16), dp(40), dp(16), dp(40))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
         }
-        listContainer.addView(loadingTv)
+        loadingWrap.addView(M3ExpressiveLoadingIndicator(this, scheme, sizeDp = 48, contained = true).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48)).apply {
+                setMargins(0, 0, 0, dp(14))
+            }
+        })
+        loadingWrap.addView(TextView(this).apply {
+            text = "Carregando aplicativos instalados..."
+            gravity = Gravity.CENTER
+            M3Theme.applyType(this, 14f, bold = false, color = scheme.onSurfaceVariant)
+        })
+        listContainer.addView(loadingWrap)
         scroll.addView(listContainer)
         dialogContent.addView(scroll)
 
@@ -4048,7 +3922,7 @@ class MainActivity : Activity() {
             )
         }
 
-        val maxTextScrollHeight = (resources.displayMetrics.heightPixels * 0.34f).toInt()
+        val maxTextScrollHeight = (resources.displayMetrics.heightPixels * 0.44f).toInt()
         val scroll = object : ScrollView(this) {
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
                 val mode = View.MeasureSpec.getMode(heightMeasureSpec)
@@ -4072,69 +3946,116 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
         }
 
-        val heroBadge = FrameLayout(this).apply {
-            background = M3Theme.roundedSurface(scheme.primaryContainer, dp(24).toFloat())
-            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48)).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-                setMargins(0, 0, 0, dp(12))
-            }
-        }
-        val heroIcon = M3Theme.makeTintedIcon(this, R.drawable.ic_two_wheeler, 24, scheme.onPrimaryContainer)
-        heroIcon.layoutParams = FrameLayout.LayoutParams(dp(24), dp(24)).apply { gravity = Gravity.CENTER }
-        heroBadge.addView(heroIcon)
-        scrollContent.addView(heroBadge)
-
-        val messageView = TextView(this).apply {
-            text = "Seja bem-vindo ao RideNav Link!\n\n" +
-                "Este aplicativo é um projeto independente e em desenvolvimento contínuo, criado por uma única pessoa para ajudar motociclistas Bajaj a navegar com mais praticidade e segurança.\n\n" +
-                "Como não tenho acesso físico a todos os modelos e painéis da marca, alguns recursos podem se comportar de forma diferente dependendo da moto — todo retorno da comunidade ajuda a melhorar cada versão.\n\n" +
-                "O app é totalmente gratuito. Se ele for útil no seu dia a dia e você quiser apoiar, qualquer doação faz muita diferença — e assim que atingirmos o valor necessário, o app será publicado oficialmente na Google Play Store!"
-            M3Theme.applyRole(this, M3TypeRole.BODY_MEDIUM, scheme.onSurfaceVariant)
-            setLineSpacing(0f, 1.35f)
-        }
-        scrollContent.addView(messageView)
-        scroll.addView(scrollContent)
-        wrapper.addView(scroll)
-
-        val donationBtnRow = createTwoColRow(bottomMarginDp = 0).apply {
+        // Hero banner
+        val heroCard = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = M3Theme.roundedSurface(scheme.primaryContainer, dp(16).toFloat())
+            setPadding(dp(14), dp(12), dp(14), dp(12))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, dp(14), 0, 0) }
+            ).apply { setMargins(0, 0, 0, dp(10)) }
         }
-        val btnWelcomePix = createM3Button(
-            btnText = "Copiar PIX",
-            iconRes = R.drawable.ic_content_copy,
-            bgColor = scheme.primary,
-            contentColor = scheme.onPrimary,
-            rippleColor = scheme.rippleOnPrimary,
-            bottomMarginDp = 0
-        ) {
-            triggerPixDonation()
-        }.apply {
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f).apply {
-                setMargins(0, 0, dp(4), 0)
+        val heroIconWrap = FrameLayout(this).apply {
+            background = M3Theme.roundedSurface(scheme.primary, dp(12).toFloat())
+            layoutParams = LinearLayout.LayoutParams(dp(42), dp(42)).apply {
+                setMargins(0, 0, dp(12), 0)
             }
         }
-        val btnWelcomeKofi = createM3Button(
-            btnText = "Ko-fi",
+        val heroIcon = M3Theme.makeTintedIcon(this, R.drawable.ic_two_wheeler, 22, scheme.onPrimary)
+        heroIcon.layoutParams = FrameLayout.LayoutParams(dp(22), dp(22)).apply { gravity = Gravity.CENTER }
+        heroIconWrap.addView(heroIcon)
+        val heroTextCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val heroTitle = TextView(this).apply {
+            text = "Bem-vindo ao RideNav Link"
+            M3Theme.applyRole(this, M3TypeRole.TITLE_MEDIUM, scheme.onPrimaryContainer)
+        }
+        val heroSub = TextView(this).apply {
+            text = "Navegação, alertas e telemetria para painéis Bajaj"
+            M3Theme.applyRole(this, M3TypeRole.BODY_SMALL, scheme.onPrimaryContainer)
+        }
+        heroTextCol.addView(heroTitle)
+        heroTextCol.addView(heroSub)
+        heroCard.addView(heroIconWrap)
+        heroCard.addView(heroTextCol)
+        scrollContent.addView(heroCard)
+
+        fun addWelcomeInfoCard(
+            iconRes: Int,
+            titleText: String,
+            bodyText: String,
+            tintBg: Int = scheme.surfaceContainerLow,
+            iconTint: Int = scheme.primary,
+            titleColor: Int = scheme.onSurface,
+            bodyColor: Int = scheme.onSurfaceVariant
+        ) {
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.TOP
+                background = M3Theme.roundedSurface(tintBg, dp(14).toFloat())
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { setMargins(0, 0, 0, dp(8)) }
+            }
+            val ic = M3Theme.makeTintedIcon(this, iconRes, 20, iconTint).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(20), dp(20)).apply {
+                    setMargins(0, dp(2), dp(10), 0)
+                }
+            }
+            val col = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val tView = TextView(this).apply {
+                text = titleText
+                M3Theme.applyRole(this, M3TypeRole.LABEL_LARGE, titleColor)
+                setPadding(0, 0, 0, dp(2))
+            }
+            val bView = TextView(this).apply {
+                text = bodyText
+                M3Theme.applyRole(this, M3TypeRole.BODY_SMALL, bodyColor)
+                setLineSpacing(0f, 1.30f)
+            }
+            col.addView(tView)
+            col.addView(bView)
+            card.addView(ic)
+            card.addView(col)
+            scrollContent.addView(card)
+        }
+
+        addWelcomeInfoCard(
+            iconRes = R.drawable.ic_map,
+            titleText = "Depende das notificações do Google Maps",
+            bodyText = "O app espelha em tempo real o que o Google Maps publica na notificação. Se o Maps atrasar ou enviar uma distância ou seta incorreta, o painel exibirá exatamente essa informação."
+        )
+        addWelcomeInfoCard(
+            iconRes = R.drawable.ic_warning,
+            titleText = "Curvas muito próximas em sequência",
+            bodyText = "O painel da moto mostra apenas uma manobra por vez. Em curvas coladas (ex.: esquerda seguida de direita) ou saídas rápidas, a troca pode ser imediata ou não antecipar a segunda curva. Use sempre como apoio visual e priorize a sinalização real da via.",
+            tintBg = scheme.warningContainer,
+            iconTint = scheme.onWarningContainer,
+            titleColor = scheme.onWarningContainer,
+            bodyColor = scheme.onWarningContainer
+        )
+        addWelcomeInfoCard(
+            iconRes = R.drawable.ic_location_pin,
+            titleText = "Reta final até o destino",
+            bodyText = "Quando o Google Maps encerra a notificação faltando poucos metros para o destino, o app ativa o GPS apenas nesse trecho final para concluir a contagem regressiva até a chegada."
+        )
+        addWelcomeInfoCard(
             iconRes = R.drawable.ic_favorite,
-            bgColor = scheme.secondaryContainer,
-            contentColor = scheme.onSecondaryContainer,
-            rippleColor = scheme.rippleOnSurface,
-            bottomMarginDp = 0
-        ) {
-            triggerKofiDonation()
-        }.apply {
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f).apply {
-                setMargins(dp(4), 0, 0, 0)
-            }
-        }
-        donationBtnRow.addView(btnWelcomePix)
-        donationBtnRow.addView(btnWelcomeKofi)
-        wrapper.addView(donationBtnRow)
+            titleText = "Projeto independente e gratuito",
+            bodyText = "Feito de motociclista para motociclista, 100% offline e sem anúncios. Você pode apoiar o desenvolvimento a qualquer momento na aba Perfil."
+        )
+
+        scroll.addView(scrollContent)
+        wrapper.addView(scroll)
 
         val dontShowAgainCheck = CheckBox(this).apply {
             text = "Não mostrar esta mensagem novamente"
@@ -4143,12 +4064,12 @@ class MainActivity : Activity() {
             buttonTintList = ColorStateList.valueOf(scheme.primary)
             gravity = Gravity.CENTER_VERTICAL
             includeFontPadding = false
-            minHeight = dp(40)
+            minHeight = dp(48)
             setPadding(dp(6), 0, 0, 0)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, dp(12), 0, 0) }
+            ).apply { setMargins(0, dp(10), 0, 0) }
         }
         wrapper.addView(dontShowAgainCheck)
 
@@ -4176,7 +4097,7 @@ class MainActivity : Activity() {
         alwaysLocationPromptShownThisSession = true
 
         val messageView = TextView(this).apply {
-            text = "Para que a contagem fluida de curvas, a reta final até o destino e o odômetro continuem funcionando mesmo com a tela apagada ou o celular no bolso, o Android precisa da permissão de localização definida como \"Permitir o tempo todo\".\n\n" +
+            text = "Para que a contagem regressiva final até o destino (quando o Google Maps oculta a notificação perto da chegada) e o odômetro via GPS continuem funcionando mesmo com a tela apagada ou o celular no bolso, o Android precisa da permissão de localização definida como \"Permitir o tempo todo\".\n\n" +
                 "Ao tocar em \"Ativar agora\", o sistema abrirá a tela de permissão para você escolher \"Permitir o tempo todo\"."
             M3Theme.applyRole(this, M3TypeRole.BODY_MEDIUM, scheme.onSurfaceVariant)
             setLineSpacing(0f, 1.35f)
@@ -4212,6 +4133,234 @@ class MainActivity : Activity() {
         } catch (e: Exception) {
             toast("Erro ao abrir Ko-fi: ${e.message}")
         }
+    }
+
+    private fun buildBikeModelSection(parent: LinearLayout) {
+        addSectionHeader(parent, "Modelo da moto")
+        val bikeModelCard = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(68)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = M3Theme.interactiveSurface(
+                context = this@MainActivity,
+                bgColor = scheme.surfaceContainerLow,
+                radiusPx = dp(16).toFloat(),
+                rippleColor = scheme.rippleOnSurface,
+                focusStrokeColor = scheme.primary,
+                normalStrokeColor = scheme.outlineVariant,
+                normalStrokeWidthPx = dp(1)
+            )
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, 0, dp(8)) }
+            isClickable = true
+            isFocusable = true
+            contentDescription = "Selecionar modelo da moto Bajaj"
+            setOnClickListener { openBikeModelSelectorDialog() }
+        }
+        applyTactileFeedback(bikeModelCard)
+
+        val bikeBadge = FrameLayout(this).apply {
+            background = M3Theme.roundedSurface(scheme.primaryContainer, dp(12).toFloat())
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply {
+                setMargins(0, 0, dp(12), 0)
+            }
+        }
+        val bikeBadgeIcon = M3Theme.makeTintedIcon(this, R.drawable.ic_two_wheeler, 20, scheme.onPrimaryContainer)
+        bikeBadgeIcon.layoutParams = FrameLayout.LayoutParams(dp(20), dp(20)).apply { gravity = Gravity.CENTER }
+        bikeBadge.addView(bikeBadgeIcon)
+        bikeModelCard.addView(bikeBadge)
+
+        val bikeSelectCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f).apply {
+                setMargins(0, 0, dp(10), 0)
+            }
+        }
+        bikeSelectCol.addView(TextView(this).apply {
+            text = "Modelo selecionado"
+            M3Theme.applyRole(this, M3TypeRole.LABEL_MEDIUM, scheme.onSurfaceVariant)
+            maxLines = 1
+        })
+        bikeModelSummaryText = TextView(this).apply {
+            text = preferences.getBikeModel().displayName
+            M3Theme.applyType(this, 15f, bold = true, color = scheme.onSurface)
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, dp(2), 0, 0)
+        }
+        bikeSelectCol.addView(bikeModelSummaryText)
+        bikeModelCard.addView(bikeSelectCol)
+
+        val dropdownPill = FrameLayout(this).apply {
+            background = M3Theme.roundedSurface(scheme.surfaceContainerHigh, dp(16).toFloat())
+            layoutParams = LinearLayout.LayoutParams(dp(32), dp(32))
+        }
+        val dropdownIcon = M3Theme.makeTintedIcon(this, R.drawable.ic_expand_more, 20, scheme.onSurfaceVariant)
+        dropdownIcon.layoutParams = FrameLayout.LayoutParams(dp(20), dp(20)).apply { gravity = Gravity.CENTER }
+        dropdownPill.addView(dropdownIcon)
+        bikeModelCard.addView(dropdownPill)
+        parent.addView(bikeModelCard)
+    }
+
+    private fun buildRecommendedSettingsSection(parent: LinearLayout) {
+        addSectionHeader(parent, "Configurações recomendadas")
+        val recommendedCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = M3Theme.roundedSurface(scheme.surfaceContainerLow, dp(16).toFloat())
+            clipToOutline = true
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, 0, dp(8)) }
+        }
+
+        val autoStartRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(64)
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            background = M3Theme.interactiveSurface(
+                context = this@MainActivity,
+                bgColor = Color.TRANSPARENT,
+                radiusPx = 0f,
+                rippleColor = scheme.rippleOnSurface,
+                focusStrokeColor = scheme.primary
+            )
+            isClickable = true
+            isFocusable = true
+        }
+        val autoIcon = M3Theme.makeTintedIcon(this, R.drawable.ic_sync, 22, scheme.onSurfaceVariant)
+        (autoIcon.layoutParams as LinearLayout.LayoutParams).setMargins(0, 0, dp(14), 0)
+        autoStartRow.addView(autoIcon)
+
+        val autoTextCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f).apply {
+                setMargins(0, 0, dp(10), 0)
+            }
+        }
+        autoTextCol.addView(TextView(this).apply {
+            text = "Iniciar e rodar em segundo plano"
+            M3Theme.applyType(this, 15f, bold = true, color = scheme.onSurface)
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+        })
+        autoStartSubtitleText = TextView(this).apply {
+            M3Theme.applyType(this, 13f, bold = false, color = scheme.onSurfaceVariant)
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, dp(2), 0, 0)
+        }
+        autoTextCol.addView(autoStartSubtitleText)
+        autoStartRow.addView(autoTextCol)
+
+        autoStartSwitch = M3SwitchView(this, scheme).apply {
+            isChecked = preferences.isAutoStartEnabled()
+            contentDescription = "Ativar execução contínua em segundo plano"
+            setOnCheckedChangeListener { _, checked ->
+                preferences.setAutoStartEnabled(checked)
+                if (checked) {
+                    BajajForegroundService.startService(this@MainActivity)
+                    if (checkBlePermissions()) {
+                        bleManager.tryAutoConnectPinned(preferPassiveAutoConnect = true)
+                    }
+                    toast("Início automático e segundo plano ativados")
+                } else {
+                    stopService(Intent(this@MainActivity, BajajForegroundService::class.java))
+                    toast("Segundo plano contínuo pausado")
+                }
+                refreshDiagnosticsUi()
+            }
+        }
+        autoStartRow.addView(autoStartSwitch)
+        autoStartRow.setOnClickListener { autoStartSwitch.toggle() }
+        recommendedCard.addView(autoStartRow)
+        recommendedCard.addView(createHorizontalHairline())
+
+        val batteryRow = createRecommendedRow(
+            title = "Bateria sem restrições",
+            iconRes = R.drawable.ic_battery,
+            iconTint = scheme.onSurfaceVariant
+        ) {
+            openBatteryOptimizationSettings(openDetailsIfAlreadyIgnored = true)
+        }
+        recBatteryStatusText = batteryRow.second
+        recBatteryIcon = batteryRow.third
+        recommendedCard.addView(batteryRow.first)
+        recommendedCard.addView(createHorizontalHairline())
+
+        val listenerRow = createRecommendedRow(
+            title = "Notificações, Maps e WhatsApp",
+            iconRes = R.drawable.ic_notifications,
+            iconTint = scheme.onSurfaceVariant
+        ) {
+            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+        }
+        recListenerStatusText = listenerRow.second
+        recListenerIcon = listenerRow.third
+        recommendedCard.addView(listenerRow.first)
+        recommendedCard.addView(createHorizontalHairline())
+
+        val contactsRow = createRecommendedRow(
+            title = "Nome do contato nas ligações",
+            iconRes = R.drawable.ic_phone_call,
+            iconTint = scheme.onSurfaceVariant
+        ) {
+            if (hasCallAndContactPermissions()) {
+                toast("Permissões de chamadas e contatos já estão ativas")
+            } else {
+                requestCallAndContactPermissions()
+            }
+        }
+        recContactsStatusText = contactsRow.second
+        recContactsIcon = contactsRow.third
+        recommendedCard.addView(contactsRow.first)
+        recommendedCard.addView(createHorizontalHairline())
+
+        val smsCtrlRow = createRecommendedRow(
+            title = "Atender chamadas e SMS pelo guidão",
+            iconRes = R.drawable.ic_sms,
+            iconTint = scheme.onSurfaceVariant
+        ) {
+            if (hasSmsAndCallControlPermissions()) {
+                toast("Permissões de atendimento e SMS já estão ativas")
+            } else {
+                requestSmsAndCallControlPermissions()
+            }
+        }
+        recSmsAndControlsStatusText = smsCtrlRow.second
+        recSmsAndControlsIcon = smsCtrlRow.third
+        recommendedCard.addView(smsCtrlRow.first)
+        recommendedCard.addView(createHorizontalHairline())
+
+        val locationRow = createRecommendedRow(
+            title = "Localização o tempo todo (GPS)",
+            iconRes = R.drawable.ic_location_pin,
+            iconTint = scheme.onSurfaceVariant
+        ) {
+            if (hasAlwaysLocationPermission()) {
+                toast("Localização o tempo todo já está ativa")
+            } else {
+                requestAlwaysLocationPermission()
+            }
+        }
+        recLocationStatusText = locationRow.second
+        recLocationIcon = locationRow.third
+        recommendedCard.addView(locationRow.first)
+        recommendedCard.addView(createHorizontalHairline())
+
+        recommendedCard.addView(createListActionRow(
+            title = "Configurações do app no sistema",
+            subtitle = "Em alguns celulares, defina Bateria como Irrestrito",
+            iconRes = R.drawable.ic_nav_settings,
+            iconTint = scheme.onSurfaceVariant
+        ) {
+            openAppDetailsSettings()
+        })
+        parent.addView(recommendedCard)
     }
 
     private fun buildDonationSection(parent: LinearLayout) {
@@ -4500,6 +4649,19 @@ class MainActivity : Activity() {
             diagAlertText.text = "Último alerta: ${bleManager.getLastAlertDispatchSummary()}"
             diagControlsText.text = "Comandos do guidão: ${bleManager.getLastControlDebugSummary()}"
             diagBleText.text = "Conexão com o painel: ${bleManager.getLastBleDebugEvent()}"
+        }
+
+        if (::debugLoggingSubtitleText.isInitialized) {
+            val dbgOn = preferences.isDebugLoggingEnabled()
+            val kb = (DebugLogManager.getLogSizeBytes() / 1024L).coerceAtLeast(0L)
+            debugLoggingSubtitleText.text = if (dbgOn) {
+                "Ativo • $kb KB salvos no aparelho"
+            } else {
+                "Desativado • erros e crashes sempre salvos ($kb KB)"
+            }
+            if (::debugLoggingSwitch.isInitialized && debugLoggingSwitch.isChecked != dbgOn) {
+                debugLoggingSwitch.isChecked = dbgOn
+            }
         }
     }
 
@@ -4801,6 +4963,8 @@ class MainActivity : Activity() {
         riderAndBikeCard.addView(bikeRow)
 
         parent.addView(riderAndBikeCard)
+
+        buildBikeModelSection(parent)
 
         // Controle opcional para ativar/desativar odômetro estimado e revisões
         val maintenanceToggleCard = LinearLayout(this).apply {
@@ -5186,6 +5350,8 @@ class MainActivity : Activity() {
         }
         profileMaintenanceContainer.addView(profileScheduleListContainer)
 
+        buildRecommendedSettingsSection(parent)
+
         // Support & Donation Section (Material 3 Card)
         buildDonationSection(parent)
 
@@ -5240,6 +5406,204 @@ class MainActivity : Activity() {
         diagBox.addView(diagControlsText)
         diagBox.addView(diagBleText)
         parent.addView(diagBox)
+
+        // Modo Debug e Logs persistentes
+        val debugCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = M3Theme.roundedSurface(scheme.surfaceContainerLow, dp(16).toFloat())
+            clipToOutline = true
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, dp(8), 0, 0) }
+        }
+        val debugPair = createM3SwitchRow(
+            title = "Modo Debug (salvar logs)",
+            subtitle = "Salva eventos do Maps, BLE e alertas em arquivo para análise",
+            iconRes = R.drawable.ic_build_wrench,
+            checked = preferences.isDebugLoggingEnabled(),
+            contentDesc = "Ativar ou desativar salvamento completo de logs de debug"
+        ) { checked ->
+            preferences.setDebugLoggingEnabled(checked)
+            DebugLogManager.log("APP", "Modo Debug alterado pelo usuário: $checked")
+            toast(if (checked) "Modo Debug ativado — salvando logs" else "Modo Debug pausado (erros/crashes continuam salvos)")
+            refreshDiagnosticsUi()
+        }
+        debugLoggingSwitch = debugPair.second
+        val debugTextCol = debugPair.first.getChildAt(1) as LinearLayout
+        debugLoggingSubtitleText = debugTextCol.getChildAt(1) as TextView
+        debugCard.addView(debugPair.first)
+        debugCard.addView(createHorizontalHairline())
+
+        val debugBtnRow = createTwoColRow(bottomMarginDp = 0).apply {
+            setPadding(dp(12), dp(10), dp(12), dp(12))
+        }
+        val btnViewLogs = createM3Button(
+            btnText = "Ver logs",
+            iconRes = R.drawable.ic_search,
+            bgColor = scheme.secondaryContainer,
+            contentColor = scheme.onSecondaryContainer,
+            rippleColor = scheme.rippleOnSurface,
+            bottomMarginDp = 0
+        ) {
+            openDebugLogsDialog()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1.0f).apply {
+                setMargins(0, 0, dp(4), 0)
+            }
+        }
+        val btnExportLogs = createM3Button(
+            btnText = "Exportar .txt",
+            iconRes = R.drawable.ic_content_copy,
+            bgColor = scheme.primaryContainer,
+            contentColor = scheme.onPrimaryContainer,
+            rippleColor = scheme.rippleOnSurface,
+            bottomMarginDp = 0
+        ) {
+            launchDebugLogExport()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1.0f).apply {
+                setMargins(dp(4), 0, 0, 0)
+            }
+        }
+        debugBtnRow.addView(btnViewLogs)
+        debugBtnRow.addView(btnExportLogs)
+        debugCard.addView(debugBtnRow)
+        parent.addView(debugCard)
+    }
+
+    private fun openDebugLogsDialog() {
+        var activeFilter: String? = null
+        val filterSpecs: List<Pair<String, String?>> = listOf(
+            "Todos" to null,
+            "Maps" to "MAPS",
+            "BLE" to "BLE",
+            "Alertas" to "ALERT",
+            "Erros" to "ERROR"
+        )
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        val chipsScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, 0, dp(8)) }
+        }
+        val chipsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        chipsScroll.addView(chipsRow)
+        container.addView(chipsScroll)
+
+        val logTextView = TextView(this).apply {
+            typeface = Typeface.MONOSPACE
+            textSize = 11f
+            setTextColor(scheme.onSurface)
+            setTextIsSelectable(true)
+            setLineSpacing(0f, 1.25f)
+        }
+        val logScroll = ScrollView(this).apply {
+            background = M3Theme.roundedSurface(scheme.surfaceContainerLow, dp(12).toFloat())
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(260)
+            )
+            addView(logTextView)
+        }
+        container.addView(logScroll)
+
+        val chipViews = mutableListOf<Pair<String?, TextView>>()
+
+        fun refreshLogContent() {
+            val content = if (activeFilter == "ERROR") {
+                val errText = DebugLogManager.readLogsText("ERROR")
+                val crashText = DebugLogManager.readLogsText("CRASH")
+                if (!crashText.contains("(Nenhum log registrado ainda)")) {
+                    "$errText\n\n$crashText"
+                } else {
+                    errText
+                }
+            } else {
+                DebugLogManager.readLogsText(activeFilter)
+            }
+            logTextView.text = content
+            logScroll.post { logScroll.fullScroll(View.FOCUS_DOWN) }
+            for ((f, tv) in chipViews) {
+                val selected = f == activeFilter
+                tv.background = M3Theme.roundedSurface(
+                    if (selected) scheme.primaryContainer else scheme.surfaceContainerHighest,
+                    dp(999).toFloat()
+                )
+                tv.setTextColor(if (selected) scheme.onPrimaryContainer else scheme.onSurfaceVariant)
+            }
+        }
+
+        for ((label, filterKey) in filterSpecs) {
+            val chipTv = TextView(this).apply {
+                text = label
+                M3Theme.applyType(this, 12f, bold = true, color = scheme.onSurfaceVariant)
+                setPadding(dp(12), dp(6), dp(12), dp(6))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { setMargins(0, 0, dp(6), 0) }
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    activeFilter = filterKey
+                    refreshLogContent()
+                }
+            }
+            chipViews.add(filterKey to chipTv)
+            chipsRow.addView(chipTv)
+        }
+
+        refreshLogContent()
+
+        createM3Dialog(
+            title = "Logs de Diagnóstico",
+            subtitle = "Arquivo: ${DebugLogManager.getLogFilePath()}",
+            content = container,
+            neutralText = "Limpar",
+            onNeutral = {
+                DebugLogManager.clearLogs()
+                refreshLogContent()
+                refreshDiagnosticsUi()
+                toast("Logs limpos")
+            },
+            cancelText = "Fechar",
+            confirmText = "Copiar"
+        ) { dialog ->
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            clipboard?.setPrimaryClip(ClipData.newPlainText("RideNav Debug Logs", logTextView.text))
+            toast("Logs copiados para a área de transferência")
+            dialog.dismiss()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun launchDebugLogExport() {
+        try {
+            val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+            val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TITLE, "ridenav_debug_$stamp.txt")
+            }
+            startActivityForResult(intent, REQ_EXPORT_DEBUG_LOGS)
+        } catch (e: Exception) {
+            DebugLogManager.logError("APP", "Falha ao abrir seletor de exportação de logs", e)
+            toast("Não foi possível abrir o seletor de arquivos")
+        }
     }
 
     private fun refreshMaintenanceUi(snapshot: MaintenanceSnapshot) {
@@ -6675,7 +7039,7 @@ class MainActivity : Activity() {
     private fun dp(v: Int): Int = M3Theme.dp(this, v)
 
     private fun toast(m: String) {
-        Toast.makeText(this, m, Toast.LENGTH_SHORT).show()
+        android.util.Log.d("RideNavUI", m)
     }
 
     private fun promptBatteryOptimizationOnce() {
@@ -6881,10 +7245,29 @@ class MainActivity : Activity() {
         }
     }
 
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_EXPORT_DEBUG_LOGS && resultCode == RESULT_OK) {
+            val uri = data?.data ?: return
+            try {
+                contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(DebugLogManager.readLogsText().toByteArray(Charsets.UTF_8))
+                    out.flush()
+                }
+                toast("Logs exportados com sucesso")
+            } catch (e: Exception) {
+                DebugLogManager.logError("APP", "Erro ao exportar logs para $uri", e)
+                toast("Falha ao salvar arquivo de logs")
+            }
+        }
+    }
+
     private fun startScan() {
         discoveredDevices.clear()
         showDeviceEmptyState(
-            message = "Procurando painel da moto por perto..."
+            message = "Procurando painel da moto por perto...",
+            isLoading = true
         )
 
         bleManager.startScan { device ->

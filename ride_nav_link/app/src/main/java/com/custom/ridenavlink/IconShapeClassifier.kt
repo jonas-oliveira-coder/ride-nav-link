@@ -131,6 +131,11 @@ object IconShapeClassifier {
         return null
     }
 
+    private data class ComponentEntry(
+        val box: BBox,
+        val pixels: IntArray
+    )
+
     private fun detectCompositePinAndRoadByComponents(
         mask: BooleanArray,
         w: Int,
@@ -141,7 +146,7 @@ object IconShapeClassifier {
         if (aspect < 0.72) return null
 
         val visited = BooleanArray(mask.size)
-        val components = mutableListOf<BBox>()
+        val allComponents = mutableListOf<ComponentEntry>()
         val queue = IntArray(box.width * box.height)
 
         for (gy in box.minY..box.maxY) {
@@ -158,13 +163,11 @@ object IconShapeClassifier {
                 var cMaxX = gx
                 var cMinY = gy
                 var cMaxY = gy
-                var cCount = 0
 
                 while (head < tail) {
                     val idx = queue[head++]
                     val cy = idx / w
                     val cx = idx % w
-                    cCount++
                     if (cx < cMinX) cMinX = cx
                     if (cx > cMaxX) cMaxX = cx
                     if (cy < cMinY) cMinY = cy
@@ -181,54 +184,76 @@ object IconShapeClassifier {
                     if (cy < box.maxY && mask[n4] && !visited[n4]) { visited[n4] = true; queue[tail++] = n4 }
                 }
 
-                if (cCount >= max(6, (box.count * 0.08).toInt())) {
-                    components.add(BBox(cMinX, cMaxX, cMinY, cMaxY, cCount))
+                if (tail >= 4) {
+                    allComponents.add(
+                        ComponentEntry(
+                            box = BBox(cMinX, cMaxX, cMinY, cMaxY, tail),
+                            pixels = queue.copyOf(tail)
+                        )
+                    )
                 }
             }
         }
 
-        if (components.size < 2) return null
+        val minMajorPixels = max(6, (box.count * 0.08).toInt())
+        val majorComponents = allComponents.filter { it.box.count >= minMajorPixels }
+        if (majorComponents.size < 2) return null
 
-        // Group components into left-half vs right-half by their horizontal center
-        val leftComps = components.filter { it.midX < box.midX }
-        val rightComps = components.filter { it.midX >= box.midX }
-        if (leftComps.isEmpty() || rightComps.isEmpty()) return null
+        val minRolePixels = max(8, (box.count * 0.16).toInt())
 
-        fun mergeBoxes(list: List<BBox>): BBox {
-            var mnX = Int.MAX_VALUE; var mxX = Int.MIN_VALUE
-            var mnY = Int.MAX_VALUE; var mxY = Int.MIN_VALUE
-            var cnt = 0
-            for (b in list) {
-                if (b.minX < mnX) mnX = b.minX
-                if (b.maxX > mxX) mxX = b.maxX
-                if (b.minY < mnY) mnY = b.minY
-                if (b.maxY > mxY) mxY = b.maxY
-                cnt += b.count
+        fun isContainedIn(inner: BBox, outer: BBox): Boolean {
+            return inner.minX >= outer.minX &&
+                inner.maxX <= outer.maxX &&
+                inner.minY >= outer.minY &&
+                inner.maxY <= outer.maxY
+        }
+
+        for (pinComp in majorComponents) {
+            if (pinComp.box.count < minRolePixels) continue
+
+            // Isolate pin outline mask (excluding floating center dot so enclosed hole check always succeeds)
+            val pinMask = BooleanArray(mask.size)
+            for (idx in pinComp.pixels) {
+                pinMask[idx] = true
             }
-            return BBox(mnX, mxX, mnY, mxY, cnt)
-        }
+            if (!isPinSubShape(pinMask, w, pinComp.box, box)) continue
 
-        val leftGroup = mergeBoxes(leftComps)
-        val rightGroup = mergeBoxes(rightComps)
-        val minGroupPixels = max(8, (box.count * 0.16).toInt())
-        if (leftGroup.count < minGroupPixels || rightGroup.count < minGroupPixels) return null
+            // Combine all other components outside the pin's bounding box into the road mask
+            val roadComps = allComponents.filter {
+                it !== pinComp && !isContainedIn(it.box, pinComp.box)
+            }
+            if (roadComps.isEmpty()) continue
 
-        // Check Pin on Left + Road on Right (or vice versa)
-        if (isPinSubShape(mask, w, leftGroup, box) && isRoadSubShape(mask, w, rightGroup, box)) {
-            return ShapeClassificationResult(
-                maneuverCode = BajajProtocol.ARROW_DESTINATION_SOLID,
-                confidenceScore = 0.95f,
-                label = "dest:cc_pin_left_road_right",
-                debugSummary = "comps=${components.size}"
-            )
-        }
-        if (isPinSubShape(mask, w, rightGroup, box) && isRoadSubShape(mask, w, leftGroup, box)) {
-            return ShapeClassificationResult(
-                maneuverCode = BajajProtocol.ARROW_DESTINATION_SOLID,
-                confidenceScore = 0.95f,
-                label = "dest:cc_road_left_pin_right",
-                debugSummary = "comps=${components.size}"
-            )
+            val roadMask = BooleanArray(mask.size)
+            var rMinX = Int.MAX_VALUE
+            var rMaxX = Int.MIN_VALUE
+            var rMinY = Int.MAX_VALUE
+            var rMaxY = Int.MIN_VALUE
+            var rCount = 0
+            for (rc in roadComps) {
+                if (rc.box.minX < rMinX) rMinX = rc.box.minX
+                if (rc.box.maxX > rMaxX) rMaxX = rc.box.maxX
+                if (rc.box.minY < rMinY) rMinY = rc.box.minY
+                if (rc.box.maxY > rMaxY) rMaxY = rc.box.maxY
+                rCount += rc.box.count
+                for (idx in rc.pixels) {
+                    roadMask[idx] = true
+                }
+            }
+            if (rCount < minRolePixels) continue
+
+            val roadBox = BBox(rMinX, rMaxX, rMinY, rMaxY, rCount)
+            if (abs(pinComp.box.midX - roadBox.midX) < box.width * 0.22) continue
+
+            if (isRoadSubShape(roadMask, w, roadBox, box)) {
+                val pinOnRight = pinComp.box.midX >= roadBox.midX
+                return ShapeClassificationResult(
+                    maneuverCode = BajajProtocol.ARROW_DESTINATION_SOLID,
+                    confidenceScore = 0.96f,
+                    label = if (pinOnRight) "dest:cc_road_left_pin_right" else "dest:cc_pin_left_road_right",
+                    debugSummary = "comps=${majorComponents.size}"
+                )
+            }
         }
         return null
     }
@@ -382,8 +407,24 @@ object IconShapeClassifier {
         }
         if (coneCenterTotal == 0 || coneCenterHits.toDouble() / coneCenterTotal < 0.45) return false
 
+        // Top cap of a teardrop pin is solid in the horizontal center (rejects V-shaped Fork/Keep & Roundabout)
+        val capY0 = box.minY + (box.height * 0.04).toInt()
+        val capY1 = box.minY + (box.height * 0.16).toInt().coerceAtLeast(capY0)
+        val capX0 = (box.midX - box.width * 0.12).toInt().coerceAtLeast(box.minX)
+        val capX1 = (box.midX + box.width * 0.12).toInt().coerceAtMost(box.maxX)
+        var capHits = 0
+        var capTotal = 0
+        for (gy in capY0..capY1) {
+            val rowOff = gy * w
+            for (gx in capX0..capX1) {
+                capTotal++
+                if (mask[rowOff + gx]) capHits++
+            }
+        }
+        if (capTotal == 0 || capHits.toDouble() / capTotal < 0.35) return false
+
         val hasHole = hasEnclosedHole(mask, w, box, 0.14, 0.56)
-        return hasHole || botSpan <= upperSpan * 0.30
+        return hasHole
     }
 
     private fun hasEnclosedHole(
@@ -490,6 +531,15 @@ object IconShapeClassifier {
         if (lowerLeft >= 4 && lowerRight >= 4 &&
             lowerCenter <= min(lowerLeft, lowerRight) * 0.38
         ) {
+            // A ferry/boat icon has a wide horizontal wave/hull bar near the bottom (unlike U-turn's two open legs)
+            val botWaveSpan = maxOf(
+                rowSpanAtFraction(mask, w, box, 0.90),
+                rowSpanAtFraction(mask, w, box, 0.94),
+                rowSpanAtFraction(mask, w, box, 0.97)
+            )
+            if (botWaveSpan >= box.width * 0.72) {
+                return null
+            }
             // Arrowhead pointing down makes that leg wider/heavier in the lower half
             val isRightUTurn = (maxRightSpan > maxLeftSpan + 1) ||
                 (maxRightSpan >= maxLeftSpan && lowerRight > lowerLeft * 1.15)
@@ -565,7 +615,7 @@ object IconShapeClassifier {
                 }
 
                 // If secondary is a straight vertical road and primary exits to the side -> RAMP or KEEP
-                val secIsStraight = secShift < 0.16 && secBox.height >= fullBox.height * 0.55
+                val secIsStraight = secShift < 0.16 && secBox.height >= fullBox.height * 0.45
                 if (secIsStraight) {
                     val code = if (primShift >= 0.28) {
                         if (activeIsRight) BajajProtocol.ARROW_RAMP_RIGHT_SOLID else BajajProtocol.ARROW_RAMP_LEFT_SOLID
@@ -690,8 +740,8 @@ object IconShapeClassifier {
                     if (abs(baseX - 0.5) < 0.16) s += 0.35
                     if (abs(topX - 0.5) < 0.16) s += 0.25
                     if (abs(dx) < 0.15) s += 0.20
-                    if (symmetry >= 0.72) s += 0.20
-                    if (aspect > 0.90) s -= 0.25
+                    if (symmetry >= 0.72) s += 0.20 else s -= 0.20
+                    if (aspect > 0.85) s -= 0.25
                     s.coerceIn(0.0, 1.0)
                 }
                 BajajProtocol.ARROW_SLIGHT_RIGHT_SOLID -> {
@@ -744,6 +794,29 @@ object IconShapeClassifier {
                     if (leftTipY != null && leftTipY >= 0.48) s += 0.50
                     else if (leftTipY != null && leftTipY < 0.38) s -= 0.40
                     if (symmetry < 0.68) s += 0.20
+                    s.coerceIn(0.0, 1.0)
+                }
+                BajajProtocol.ARROW_RAMP_RIGHT_SOLID -> {
+                    var s = 0.0
+                    if (baseX < 0.44) s += 0.35
+                    if (dx > 0.22) s += 0.25
+                    if (rightTipY != null && rightTipY in 0.22..0.58) s += 0.30
+                    if (symmetry < 0.70) s += 0.10
+                    s.coerceIn(0.0, 1.0)
+                }
+                BajajProtocol.ARROW_RAMP_LEFT_SOLID -> {
+                    var s = 0.0
+                    if (baseX > 0.56) s += 0.35
+                    if (dx < -0.22) s += 0.25
+                    if (leftTipY != null && leftTipY in 0.22..0.58) s += 0.30
+                    if (symmetry < 0.70) s += 0.10
+                    s.coerceIn(0.0, 1.0)
+                }
+                BajajProtocol.ARROW_FERRY_SOLID -> {
+                    var s = 0.0
+                    if (symmetry >= 0.72) s += 0.40
+                    if (aspect in 0.72..1.15) s += 0.30
+                    if (abs(baseX - 0.5) < 0.15 && abs(topX - 0.5) < 0.15) s += 0.30
                     s.coerceIn(0.0, 1.0)
                 }
                 else -> 0.0
@@ -851,6 +924,58 @@ object IconShapeClassifier {
             drawCapsule(g, 19.0, 6.0, 9.0, 19.0, 2.2)
             drawArrowHead(g, 7.0, 21.5, -0.65, 0.76, 6.5, 5.5)
         }
+
+        fun addRowMask(code: Byte, name: String, rows: IntArray) {
+            val raw = BooleanArray(NORM_SIZE * NORM_SIZE)
+            for (py in 0 until min(NORM_SIZE, rows.size)) {
+                val r = rows[py]
+                for (px in 0 until NORM_SIZE) {
+                    if (((r ushr (31 - px)) and 1) != 0) {
+                        raw[py * NORM_SIZE + px] = true
+                    }
+                }
+            }
+            val box = computeBBox(raw, NORM_SIZE, NORM_SIZE) ?: return
+            val norm = normalizeTo32(raw, NORM_SIZE, box)
+            entries.add(TemplateEntry(code, name, norm, dilate1(norm, NORM_SIZE)))
+        }
+
+        // Real Google Maps APK templates (rasterized from official VectorDrawables)
+        addRowMask(
+            BajajProtocol.ARROW_SLIGHT_RIGHT_SOLID,
+            "apk_ramp_slight_right",
+            intArrayOf(0x00000000, 0x0007FFC0, 0x000FFFC0, 0x000FFFC0, 0x000FFFC0, 0x0007FFC0, 0x00003FC0, 0x00003FC0, 0x00007FC0, 0x0000FFC0, 0x0003F3C0, 0x0003E3C0, 0x0007C3C0, 0x000FC3C0, 0x003F03C0, 0x003E01C0, 0x003C0000, 0x007C0000, 0x00F00000, 0x01F00000, 0x01E00000, 0x03C00000, 0x03C00000, 0x03C00000, 0x03C00000, 0x03C00000, 0x03C00000, 0x03C00000, 0x03C00000, 0x03C00000, 0x00000000, 0x00000000)
+        )
+        addRowMask(
+            BajajProtocol.ARROW_SLIGHT_LEFT_SOLID,
+            "apk_ramp_slight_left",
+            intArrayOf(0x00000000, 0x03FFE000, 0x03FFF000, 0x03FFF000, 0x03FFF000, 0x03FFE000, 0x03FC0000, 0x03FC0000, 0x03FE0000, 0x03FF0000, 0x03CFC000, 0x03C7C000, 0x03C3E000, 0x03C3F000, 0x03C0FC00, 0x03807C00, 0x00003C00, 0x00003E00, 0x00000F00, 0x00000F80, 0x00000780, 0x000003C0, 0x000003C0, 0x000003C0, 0x000003C0, 0x000003C0, 0x000003C0, 0x000003C0, 0x000003C0, 0x000003C0, 0x00000000, 0x00000000)
+        )
+        addRowMask(
+            BajajProtocol.ARROW_SHARP_RIGHT_SOLID,
+            "apk_ramp_sharp_right",
+            intArrayOf(0x00000000, 0x00000000, 0x00000000, 0x03E00000, 0x1FFC0000, 0x3FFC0000, 0x3F7E0000, 0x3C3F0000, 0x7C0FC000, 0x7C07C000, 0x7C03E01C, 0x7C03F03C, 0x7C00FC3C, 0x7C007C3C, 0x7C003E3C, 0x7C003F3C, 0x7C000FFC, 0x7C0007FC, 0x7C0003FC, 0x7C0003FC, 0x7C007FFC, 0x7C00FFFC, 0x7C00FFFC, 0x7C00FFFC, 0x7C000000, 0x7C000000, 0x7C000000, 0x7C000000, 0x7C000000, 0x00000000, 0x00000000, 0x00000000)
+        )
+        addRowMask(
+            BajajProtocol.ARROW_SHARP_LEFT_SOLID,
+            "apk_ramp_sharp_left",
+            intArrayOf(0x00000000, 0x00000000, 0x00000000, 0x000007C0, 0x00003FF8, 0x00003FFC, 0x00007EFC, 0x0000FC3C, 0x0003F03C, 0x0003E03C, 0x3807C03C, 0x7C0FC03C, 0x7C3F003C, 0x7C3E003C, 0x7C7C003C, 0x7CFC003C, 0x7FF0003C, 0x7FE0003C, 0x7FC0003C, 0x7FC0003C, 0x7FFE003C, 0x7FFF003C, 0x7FFF003C, 0x7FFF003C, 0x0000003C, 0x0000003C, 0x0000003C, 0x0000003C, 0x0000003C, 0x00000000, 0x00000000, 0x00000000)
+        )
+        addRowMask(
+            BajajProtocol.ARROW_RAMP_RIGHT_SOLID,
+            "apk_on_ramp_normal_right",
+            intArrayOf(0x00000000, 0x00000000, 0x00000000, 0x00000400, 0x00000F00, 0x00000F80, 0x00000780, 0x000003E0, 0x000001F0, 0x000000F0, 0x03FFFFFC, 0x0FFFFFFC, 0x0FFFFFFC, 0x1F0000F8, 0x3E0000F0, 0x3C0001F0, 0x780003C0, 0x78000780, 0x78000F80, 0x78000E00, 0x78000400, 0x78000000, 0x78000000, 0x78000000, 0x78000000, 0x78000000, 0x78000000, 0x78000000, 0x78000000, 0x00000000, 0x00000000, 0x00000000)
+        )
+        addRowMask(
+            BajajProtocol.ARROW_RAMP_LEFT_SOLID,
+            "apk_on_ramp_normal_left",
+            intArrayOf(0x00000000, 0x00000000, 0x00000000, 0x00200000, 0x00F00000, 0x01F00000, 0x01E00000, 0x07C00000, 0x0F800000, 0x0F000000, 0x3FFFFFC0, 0x7FFFFFF0, 0x7FFFFFF0, 0x1F0000F8, 0x0F00007C, 0x0F80003C, 0x03C0001C, 0x01E0001C, 0x01F0001C, 0x0070001C, 0x0020001C, 0x0000001C, 0x0000001C, 0x0000001C, 0x0000001C, 0x0000001C, 0x0000001C, 0x0000001C, 0x0000001C, 0x00000000, 0x00000000, 0x00000000)
+        )
+        addRowMask(
+            BajajProtocol.ARROW_FERRY_SOLID,
+            "apk_ferry_boat",
+            intArrayOf(0x00000000, 0x000FF000, 0x000FF000, 0x000FF000, 0x000FF000, 0x01FFFF80, 0x03FFFFC0, 0x07FFFFE0, 0x070000E0, 0x070000E0, 0x070000E0, 0x0707E0E0, 0x071FF8E0, 0x07FE7FE0, 0x07F81FE0, 0x1F8001F8, 0x1E000078, 0x1C000038, 0x1C000038, 0x0C200430, 0x0E700E70, 0x0EF81F70, 0x07FE7FE0, 0x078FF1E0, 0x0787E1E0, 0x00000000, 0x00000000, 0x00F81F00, 0x1FFFFFF8, 0x1FDFFBF8, 0x00000000, 0x00000000)
+        )
 
         return entries
     }

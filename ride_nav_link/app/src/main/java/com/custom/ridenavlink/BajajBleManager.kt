@@ -145,17 +145,6 @@ class BajajBleManager(
         syncCallStateToCluster()
     }
     private var hasActiveSmartAppAlerts = false
-    private var lastSmartAlertPayload = ""
-    private var lastSmartAlertApp = ""
-    private val settleSmartAlertBlinkRunnable = Runnable {
-        if (!hasActiveSmartAppAlerts) return@Runnable
-        enqueueWrite(CHAR_ALERTS, ByteArray(40), replacePending = true)
-        if (lastSmartAlertPayload.isNotBlank()) {
-            sendMissedCall(lastSmartAlertPayload, lastSmartAlertApp.ifBlank { "Alerta" })
-            lastAlertDispatchSummary = "Notificação ativa (fixo): \"$lastSmartAlertPayload\""
-        }
-        mainHandler.post { onDiagnosticsUpdated?.invoke() }
-    }
     private var lastCallDebugSummary = "Livre"
     private var lastStatusMessage = "Desconectado"
 
@@ -180,6 +169,7 @@ class BajajBleManager(
     private var lastBleDebugEvent = "Aguardando conexão com o painel"
     private var lastControlDebugSummary = "Nenhum comando recebido"
     private var lastNavBleWriteMs = 0L
+    private var lastNavLogMs = 0L
     private var lastNavBleSentCode: Byte = 0
     private var lastNavBleSentDist = -1
 
@@ -494,6 +484,7 @@ class BajajBleManager(
         synchronized(gattQueue) {
             if (isGattBusy) {
                 Log.w(TAG, "GATT op timeout; liberando fila")
+                DebugLogManager.log("BLE", "GATT op timeout; liberando fila")
                 isGattBusy = false
                 drainGattQueueLocked()
             }
@@ -900,11 +891,13 @@ class BajajBleManager(
                     val missedName = pickBestCallerName(telephonyCallerName, notificationCallerName)
                         .ifBlank { lastIncomingPhoneNumber.ifBlank { "Chamada perdida" } }
                     val missedNum = lastIncomingPhoneNumber.ifBlank { "Desconhecido" }
+                    DebugLogManager.log("CALL", "Missed telephony call: $missedName ($missedNum)")
                     if (isConnected()) {
                         sendMissedCall(missedName, missedNum)
                     }
                     lastCallDebugSummary = "Perdida: $missedName"
                 } else if (endedActiveCall) {
+                    DebugLogManager.log("CALL", "Ended telephony call")
                     activeCallEndPulse = true
                     mainHandler.removeCallbacks(callEndPulseRunnable)
                     mainHandler.postDelayed(callEndPulseRunnable, 1200L)
@@ -978,9 +971,11 @@ class BajajBleManager(
             }
             val modeTxt = if (callState == BajajProtocol.CALL_ACTIVE) "ativa" else "tocando"
             lastCallDebugSummary = "$sourceLabel ($modeTxt): $notificationCallerName"
+            DebugLogManager.log("CALL", "Notification call active ($sourceLabel, state=$callState): $notificationCallerName")
         } else {
             notificationCallState = BajajProtocol.CALL_NO_CALL
             notificationCallerName = ""
+            DebugLogManager.log("CALL", "Notification call cleared ($sourceLabel)")
         }
         syncCallStateToCluster()
     }
@@ -1310,6 +1305,7 @@ class BajajBleManager(
         }
         updateStatus(label)
         Log.d(TAG, "Iniciando connectGatt(${device.address}, autoConnect=$autoConnect)")
+        DebugLogManager.log("BLE", "connectGatt addr=${device.address} name=$displayName autoConnect=$autoConnect reconnect=$isReconnect")
         recordDebug(if (autoConnect) "Aguardando painel ligar..." else "Conectando ao painel...")
 
         bluetoothGatt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -1354,6 +1350,7 @@ class BajajBleManager(
 
         maintenanceManager?.setBleConnected(false)
         updateStatus("Desconectado")
+        DebugLogManager.log("BLE", "disconnect(userInitiated=$userInitiated) addr=$currentDeviceAddress")
         recordDebug(if (userInitiated) "Desconectado manualmente" else "Conexão encerrada")
         BajajForegroundService.updateStatus(context, "Desconectado do painel", keepWakeLock = false)
     }
@@ -1407,6 +1404,7 @@ class BajajBleManager(
                 resetControlsBaseline()
                 updateStatus("Preparando painel...")
                 Log.d(TAG, "GATT conectado; descobrindo serviços")
+                DebugLogManager.log("BLE", "GATT connected addr=${gatt.device?.address}")
                 recordDebug("Painel conectado; preparando dados")
                 mainHandler.post {
                     if (!gatt.discoverServices()) {
@@ -1433,6 +1431,7 @@ class BajajBleManager(
                 maintenanceManager?.setBleConnected(false)
 
                 Log.d(TAG, "GATT desconectado (status=$status, newState=$newState)")
+                DebugLogManager.log("BLE", "GATT disconnected status=$status newState=$newState wasReady=$wasReady manual=$manualDisconnect")
                 recordDebug(
                     when {
                         manualDisconnect -> "Desconectado manualmente"
@@ -1457,6 +1456,7 @@ class BajajBleManager(
                 val foundChars = listOf(CHAR_TBT, CHAR_STATUS, CHAR_CALLS, CHAR_ALERTS, CHAR_MEDIA, CHAR_CONTROLS)
                     .count { findCharacteristic(gatt, it) != null }
                 Log.d(TAG, "Serviços descobertos ($foundChars/6 chars Bajaj)")
+                DebugLogManager.log("BLE", "Services discovered ($foundChars/6 chars Bajaj)")
                 recordDebug(if (foundChars >= 5) "Painel reconhecido e pronto" else "Serviços básicos carregados")
                 gatt.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
                 val requested = gatt.requestMtu(256)
@@ -1497,6 +1497,7 @@ class BajajBleManager(
             reconnectAttempt = 0
             maintenanceManager?.setBleConnected(true)
             Log.d(TAG, "MTU ativo: $mtu (status=$status)")
+            DebugLogManager.log("BLE", "MTU active=$mtu status=$status")
             recordDebug("Comunicação ativa")
             updateStatus("Conectado a $displayName")
             BajajForegroundService.updateStatus(
@@ -1533,6 +1534,7 @@ class BajajBleManager(
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 recordDebug("Falha ao enviar para o painel")
                 Log.w(TAG, "onCharacteristicWrite uuid=${characteristic.uuid} status=$status")
+                DebugLogManager.log("BLE", "Write failed uuid=${characteristic.uuid} status=$status")
             } else if (characteristic.uuid == CHAR_ALERTS || characteristic.uuid == CHAR_CALLS) {
                 Log.d(TAG, "Enviado com sucesso (${characteristic.uuid})")
                 recordDebug("Aviso enviado ao painel")
@@ -1782,7 +1784,19 @@ class BajajBleManager(
         }
     }
 
+    fun triggerTakeMeHomeAction() {
+        launchTakeMeHomeNavigation()
+    }
+
     private fun launchTakeMeHomeNavigation() {
+        val mode = preferences.getHomeRoutineActionMode()
+        if (mode != HomeRoutineActionMode.MAPS_ONLY) {
+            triggerGoogleHomeRoutine()
+        }
+        if (mode == HomeRoutineActionMode.GOOGLE_HOME_ONLY) {
+            return
+        }
+
         val destQuery = preferences.getHomeNavigationQuery()
         val mapsUri = if (destQuery.isNotBlank()) {
             Uri.parse("google.navigation:q=${Uri.encode(destQuery)}&mode=l")
@@ -1806,6 +1820,54 @@ class BajajBleManager(
             context.startActivity(fallback)
         } catch (e: Exception) {
             Log.w(TAG, "Erro ao iniciar rota TakeMeHome: ${e.message}")
+        }
+    }
+
+    private fun triggerGoogleHomeRoutine() {
+        val webhookUrl = preferences.getHomeRoutineWebhookUrl()
+        if (webhookUrl.startsWith("http://", ignoreCase = true) ||
+            webhookUrl.startsWith("https://", ignoreCase = true)
+        ) {
+            Thread {
+                var conn: java.net.HttpURLConnection? = null
+                try {
+                    val url = java.net.URL(webhookUrl)
+                    conn = (url.openConnection() as java.net.HttpURLConnection).apply {
+                        requestMethod = "POST"
+                        connectTimeout = 5000
+                        readTimeout = 5000
+                        doOutput = true
+                    }
+                    conn.outputStream.use { it.write(ByteArray(0)) }
+                    val code = conn.responseCode
+                    DebugLogManager.log("HOME", "Webhook rotina disparado: HTTP $code")
+                } catch (t: Throwable) {
+                    DebugLogManager.logError("HOME", "Falha ao disparar webhook da rotina", t)
+                } finally {
+                    conn?.disconnect()
+                }
+            }.start()
+            return
+        }
+
+        // Sem webhook configurado: aciona Google Assistente / Google Home para executar rotina por voz ou toque
+        val voiceIntent = Intent(Intent.ACTION_VOICE_COMMAND).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val launchedVoice = runCatching {
+            context.startActivity(voiceIntent)
+            true
+        }.getOrDefault(false)
+
+        if (!launchedVoice) {
+            val homeIntent = context.packageManager.getLaunchIntentForPackage("com.google.android.apps.chromecast.app")?.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (homeIntent != null) {
+                runCatching { context.startActivity(homeIntent) }
+            } else {
+                Log.w(TAG, "Google Assistente / Google Home não encontrado para rotina")
+            }
         }
     }
 
@@ -1894,9 +1956,17 @@ class BajajBleManager(
             (now - lastNavBleWriteMs >= minWriteIntervalMs && out.distanceMeters != lastNavBleSentDist)
 
         if (shouldWriteBle) {
+            val maneuverChanged = out.maneuverCode != lastNavBleSentCode || out.isArrived
             lastNavBleWriteMs = now
             lastNavBleSentCode = out.maneuverCode
             lastNavBleSentDist = out.distanceMeters
+            if (maneuverChanged || now - lastNavLogMs >= 5000L) {
+                lastNavLogMs = now
+                DebugLogManager.log(
+                    "NAV",
+                    "BLE TBT write: dist=${out.distanceMeters}m etd=${out.totalDistanceMeters}m code=${out.maneuverCode.toInt().toChar()} exit=${out.roundaboutExit} arrived=${out.isArrived} byte12=0x04"
+                )
+            }
             sendNavigationPacket(
                 distanceMeters = out.distanceMeters,
                 maneuverCode = out.maneuverCode,
@@ -1934,7 +2004,7 @@ class BajajBleManager(
         isNavigating = true
         isNavArrived = false
         lastDistanceMeters = distanceMeters
-        lastTotalDistanceMeters = maxOf(distanceMeters, totalDistanceMeters)
+        lastTotalDistanceMeters = if (totalDistanceMeters >= 0) maxOf(distanceMeters, totalDistanceMeters) else -1
         lastRoundaboutExit = roundaboutExit
         lastManeuverCode = maneuverCode
         lastNavText = text.ifBlank { sourceLabel }
@@ -2061,6 +2131,7 @@ class BajajBleManager(
         enqueueWrite(CHAR_CALLS, packet, replacePending = false)
         lastAlertDispatchSummary = "Chamada perdida: \"$cleanName\""
         Log.d(TAG, "Enfileirado CHAR_CALLS: $cleanName")
+        DebugLogManager.log("CALL", "CHAR_CALLS sent: name='$cleanName' num='$cleanNum'")
         recordDebug("Enviando chamada perdida...")
         mainHandler.post { onDiagnosticsUpdated?.invoke() }
     }
@@ -2072,29 +2143,28 @@ class BajajBleManager(
         val kind = if (alertType == BajajProtocol.ALERT_SMS) "SMS" else "Mensagens"
         lastAlertDispatchSummary = "Piscando ($kind): \"$cleanMsg\""
         Log.d(TAG, "Enfileirado CHAR_ALERTS ($kind): $cleanMsg")
+        DebugLogManager.log("ALERT", "CHAR_ALERTS sent ($kind, type=$alertType): '$cleanMsg'")
         recordDebug("Enviando aviso piscante...")
         mainHandler.post { onDiagnosticsUpdated?.invoke() }
     }
 
     fun clearPanelAlerts() {
-        mainHandler.removeCallbacks(settleSmartAlertBlinkRunnable)
         hasActiveSmartAppAlerts = false
-        lastSmartAlertPayload = ""
-        lastSmartAlertApp = ""
         enqueueWrite(CHAR_ALERTS, ByteArray(40), replacePending = true)
         enqueueWrite(CHAR_CALLS, ByteArray(74), replacePending = true)
         lastAlertDispatchSummary = "Alertas limpos no painel"
         Log.d(TAG, "Limpeza enviada para CHAR_ALERTS e CHAR_CALLS")
+        DebugLogManager.log("ALERT", "Cleared CHAR_ALERTS and CHAR_CALLS")
         recordDebug("Limpeza enviada ao painel")
         mainHandler.post { onDiagnosticsUpdated?.invoke() }
     }
 
     /**
      * Displays a Google Maps road alert (police, speed camera, crash, construction, etc.)
-     * as a brief simulated incoming-call banner (default 4s) so the rider sees the exact
+     * as a brief simulated incoming-call banner (default 10s) so the rider sees the exact
      * event name on the cluster screen without interrupting navigation.
      */
-    fun sendRoadAlertAsBriefCall(eventLabel: String, durationMs: Long = 4000L) {
+    fun sendRoadAlertAsBriefCall(eventLabel: String, durationMs: Long = 10_000L) {
         if (telephonyCallState != TelephonyManager.CALL_STATE_IDLE || notificationCallActive) {
             Log.d(TAG, "Ignorando alerta de via em chamada breve pois há ligação ativa")
             return
@@ -2105,33 +2175,44 @@ class BajajBleManager(
         briefRoadAlertLabel = cleanLabel
         lastAlertDispatchSummary = "Alerta de via (chamada breve): \"$cleanLabel\""
         Log.d(TAG, "Exibindo alerta de via como breve chamada (${durationMs}ms): $cleanLabel")
+        DebugLogManager.log("ALERT", "Road alert as brief call (${durationMs}ms): '$cleanLabel'")
         syncCallStateToCluster()
         mainHandler.removeCallbacks(clearBriefRoadAlertRunnable)
         mainHandler.postDelayed(clearBriefRoadAlertRunnable, durationMs.coerceIn(1500L, 10000L))
     }
 
-    /**
-     * Smart notification lifecycle:
-     * 1) Blinks icon on cluster when a new notification arrives;
-     * 2) After 6s settles to a steady indicator so it stops blinking while unread;
-     * 3) Automatically clears when all monitored notifications are dismissed (clearSmartAppAlertsIfActive).
-     */
-    fun sendSmartAppAlert(appLabel: String, title: String, text: String) {
-        val payload = formatNotificationPayload(appLabel, title, text)
-        val cleanApp = cleanForClusterText(appLabel).ifBlank { "Alerta" }
-        hasActiveSmartAppAlerts = true
-        lastSmartAlertPayload = payload
-        lastSmartAlertApp = cleanApp
+    private fun isSmsAppPackage(pkg: String): Boolean {
+        return pkg == "com.google.android.apps.messaging" ||
+            pkg == "com.samsung.android.messaging" ||
+            pkg == "com.android.mms" ||
+            pkg == "com.android.messaging" ||
+            pkg == "com.android.sms"
+    }
 
-        sendAlertNotification(BajajProtocol.ALERT_WHATSAPP, payload)
-        mainHandler.removeCallbacks(settleSmartAlertBlinkRunnable)
-        mainHandler.postDelayed(settleSmartAlertBlinkRunnable, 6000L)
+    /**
+     * App/SMS notification lifecycle on the message icon (CHAR_ALERTS 0410):
+     * 1) Sends the notification exclusively on CHAR_ALERTS (ALERT_SMS for SMS apps, ALERT_WHATSAPP for others)
+     *    so it always lights up the message icon instead of the missed-call icon (CHAR_CALLS).
+     * 2) Automatically clears CHAR_ALERTS when all monitored notifications are dismissed (clearSmartAppAlertsIfActive).
+     */
+    fun sendSmartAppAlert(appLabel: String, title: String, text: String, packageName: String = "") {
+        val payload = formatNotificationPayload(appLabel, title, text)
+        hasActiveSmartAppAlerts = true
+        val alertType = if (isSmsAppPackage(packageName)) {
+            BajajProtocol.ALERT_SMS
+        } else {
+            BajajProtocol.ALERT_WHATSAPP
+        }
+        sendAlertNotification(alertType, payload)
     }
 
     fun clearSmartAppAlertsIfActive() {
-        mainHandler.removeCallbacks(settleSmartAlertBlinkRunnable)
         if (!hasActiveSmartAppAlerts) return
-        clearPanelAlerts()
+        hasActiveSmartAppAlerts = false
+        enqueueWrite(CHAR_ALERTS, ByteArray(40), replacePending = true)
+        lastAlertDispatchSummary = "Notificações de mensagem limpas"
+        DebugLogManager.log("ALERT", "Cleared CHAR_ALERTS (monitored app notifications dismissed)")
+        mainHandler.post { onDiagnosticsUpdated?.invoke() }
     }
 
     fun sendConfiguredAppAlert(
