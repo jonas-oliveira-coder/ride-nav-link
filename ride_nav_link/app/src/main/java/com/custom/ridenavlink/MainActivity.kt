@@ -179,7 +179,12 @@ class MainActivity : Activity() {
     private lateinit var profileNextServiceRemText: TextView
     private lateinit var profileNextServiceDateText: TextView
     private lateinit var profileNextServiceDaysText: TextView
-    private lateinit var profileGpsEnabledSwitch: M3SwitchView
+    private lateinit var profileDateOnlyModeChip: LinearLayout
+    private lateinit var profileDateOnlyModeLabel: TextView
+    private lateinit var profileGpsAndDateModeChip: LinearLayout
+    private lateinit var profileGpsAndDateModeLabel: TextView
+    private lateinit var profileGpsOnlyConnectedDivider: View
+    private lateinit var profileGpsOnlyConnectedRow: LinearLayout
     private lateinit var profileGpsOnlyConnectedSwitch: M3SwitchView
     private lateinit var profileScheduleListContainer: LinearLayout
     private lateinit var profileMaintenanceContainer: LinearLayout
@@ -228,8 +233,6 @@ class MainActivity : Activity() {
     private lateinit var diagAlertText: TextView
     private lateinit var diagControlsText: TextView
     private lateinit var diagBleText: TextView
-    private lateinit var debugLoggingSwitch: M3SwitchView
-    private lateinit var debugLoggingSubtitleText: TextView
 
     private val navTabLabels = mutableListOf<TextView>()
     private val navTabPills = mutableListOf<LinearLayout>()
@@ -1259,7 +1262,6 @@ class MainActivity : Activity() {
         }
         mapsCard.addView(btnEnableListenerInCockpit)
 
-        mapsCard.addView(createHorizontalHairline())
         val roadAlertsPair = createM3SwitchRow(
             title = "Alertas de trânsito e polícia (Maps)",
             subtitle = "Exibe polícia, radar, acidente e obras como breve chamada (10s) no painel",
@@ -1271,6 +1273,7 @@ class MainActivity : Activity() {
             toast(if (checked) "Alertas viários do Maps ativados" else "Alertas viários do Maps pausados")
             refreshDiagnosticsUi()
         }
+        (roadAlertsPair.first.layoutParams as? LinearLayout.LayoutParams)?.topMargin = dp(6)
         mapsRoadAlertsSwitch = roadAlertsPair.second
         mapsCard.addView(roadAlertsPair.first)
         mapsCard.addView(createHorizontalHairline())
@@ -2519,14 +2522,34 @@ class MainActivity : Activity() {
         presetScroll.addView(presetRow)
         dialogContent.addView(presetScroll)
 
-        val scroll = ScrollView(this).apply {
-            isVerticalScrollBarEnabled = false
+        val listShell = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = M3Theme.roundedSurface(
+                bgColor = scheme.surfaceContainerLow,
+                radiusPx = dp(14).toFloat(),
+                strokeColor = M3Theme.withAlpha(scheme.outlineVariant, 0x77),
+                strokeWidthPx = dp(1)
+            )
+            clipToOutline = true
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(320)
+                LinearLayout.LayoutParams.WRAP_CONTENT
             )
         }
-        val listContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val adaptiveListHeight = (resources.displayMetrics.heightPixels * 0.46f).toInt().coerceIn(dp(260), dp(420))
+        val scroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = true
+            isVerticalFadingEdgeEnabled = true
+            setFadingEdgeLength(dp(24))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                adaptiveListHeight
+            )
+        }
+        val listContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(4), 0, dp(4))
+        }
         val loadingWrap = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -2548,7 +2571,8 @@ class MainActivity : Activity() {
         })
         listContainer.addView(loadingWrap)
         scroll.addView(listContainer)
-        dialogContent.addView(scroll)
+        listShell.addView(scroll)
+        dialogContent.addView(listShell)
 
         var subtitleRef: TextView? = null
         val updateSubtitleCount = {
@@ -2617,11 +2641,11 @@ class MainActivity : Activity() {
                 filtered.forEachIndexed { index, entry ->
                     if (index > 0) {
                         listContainer.addView(View(this).apply {
-                            setBackgroundColor(scheme.outlineVariant)
+                            setBackgroundColor(M3Theme.withAlpha(scheme.outlineVariant, 0x55))
                             layoutParams = LinearLayout.LayoutParams(
                                 LinearLayout.LayoutParams.MATCH_PARENT,
                                 dp(1)
-                            )
+                            ).apply { setMargins(dp(56), 0, dp(12), 0) }
                         })
                     }
 
@@ -2631,7 +2655,7 @@ class MainActivity : Activity() {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.CENTER_VERTICAL
                         minimumHeight = dp(56)
-                        setPadding(dp(4), dp(8), dp(2), dp(8))
+                        setPadding(dp(12), dp(8), dp(6), dp(8))
                         background = M3Theme.interactiveSurface(
                             context = this@MainActivity,
                             bgColor = Color.TRANSPARENT,
@@ -4650,19 +4674,6 @@ class MainActivity : Activity() {
             diagControlsText.text = "Comandos do guidão: ${bleManager.getLastControlDebugSummary()}"
             diagBleText.text = "Conexão com o painel: ${bleManager.getLastBleDebugEvent()}"
         }
-
-        if (::debugLoggingSubtitleText.isInitialized) {
-            val dbgOn = preferences.isDebugLoggingEnabled()
-            val kb = (DebugLogManager.getLogSizeBytes() / 1024L).coerceAtLeast(0L)
-            debugLoggingSubtitleText.text = if (dbgOn) {
-                "Ativo • $kb KB salvos no aparelho"
-            } else {
-                "Desativado • erros e crashes sempre salvos ($kb KB)"
-            }
-            if (::debugLoggingSwitch.isInitialized && debugLoggingSwitch.isChecked != dbgOn) {
-                debugLoggingSwitch.isChecked = dbgOn
-            }
-        }
     }
 
     private fun createSegmentedChoiceChip(
@@ -5281,8 +5292,8 @@ class MainActivity : Activity() {
         odoCard.addView(odoBtnRow)
         profileMaintenanceContainer.addView(odoCard)
 
-        // Configurações do Odômetro via GPS
-        addSectionHeader(profileMaintenanceContainer, "Odômetro via GPS")
+        // Modo de controle das revisões (Apenas por data vs Data + KM via GPS)
+        addSectionHeader(profileMaintenanceContainer, "Modo de controle das revisões")
         val gpsSettingsCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = M3Theme.roundedSurface(scheme.surfaceContainerLow, dp(16).toFloat())
@@ -5293,25 +5304,53 @@ class MainActivity : Activity() {
             ).apply { setMargins(0, 0, 0, dp(8)) }
         }
 
-        val gpsEnablePair = createM3SwitchRow(
-            title = "Somar km automaticamente via GPS",
-            subtitle = "Estima quilômetros rodados acima de 10 km/h",
-            iconRes = R.drawable.ic_location_pin,
-            checked = preferences.isGpsOdometerEnabled(),
-            contentDesc = "Ativar soma automática de quilometragem via GPS"
-        ) { checked ->
-            if (checked && !maintenanceManager.hasLocationPermission()) {
+        val modeChipsWrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+        }
+        modeChipsWrap.addView(TextView(this).apply {
+            text = "Escolha se deseja acompanhar as revisões apenas pelo prazo no calendário ou somando os quilômetros rodados via GPS."
+            M3Theme.applyRole(this, M3TypeRole.BODY_SMALL, scheme.onSurfaceVariant)
+            setPadding(0, 0, 0, dp(10))
+            setLineSpacing(0f, 1.25f)
+        })
+        val modeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        val dateOnlyPair = createSegmentedChoiceChip("Apenas por data", isLeft = true) {
+            maintenanceManager.setGpsOdometerSettings(
+                enabled = false,
+                onlyWhenConnected = preferences.isGpsOdometerOnlyWhenConnected()
+            )
+            toast("Revisões controladas apenas por data")
+        }
+        profileDateOnlyModeChip = dateOnlyPair.first
+        profileDateOnlyModeLabel = dateOnlyPair.second
+
+        val gpsAndDatePair = createSegmentedChoiceChip("Data + KM (GPS)", isLeft = false) {
+            if (!maintenanceManager.hasLocationPermission()) {
                 requestOdometerLocationPermission()
             }
             maintenanceManager.setGpsOdometerSettings(
-                enabled = checked,
+                enabled = true,
                 onlyWhenConnected = preferences.isGpsOdometerOnlyWhenConnected()
             )
-            toast(if (checked) "Odômetro GPS ativado" else "Odômetro GPS pausado")
+            toast("Odômetro GPS ativado junto com as datas")
         }
-        profileGpsEnabledSwitch = gpsEnablePair.second
-        gpsSettingsCard.addView(gpsEnablePair.first)
-        gpsSettingsCard.addView(createHorizontalHairline())
+        profileGpsAndDateModeChip = gpsAndDatePair.first
+        profileGpsAndDateModeLabel = gpsAndDatePair.second
+
+        modeRow.addView(profileDateOnlyModeChip)
+        modeRow.addView(profileGpsAndDateModeChip)
+        modeChipsWrap.addView(modeRow)
+        gpsSettingsCard.addView(modeChipsWrap)
+
+        profileGpsOnlyConnectedDivider = createHorizontalHairline()
+        gpsSettingsCard.addView(profileGpsOnlyConnectedDivider)
 
         val gpsBleOnlyPair = createM3SwitchRow(
             title = "Somente conectado à moto",
@@ -5326,8 +5365,9 @@ class MainActivity : Activity() {
             )
             toast(if (checked) "Soma restrita à moto conectada" else "Soma ativa mesmo sem conexão com o painel")
         }
+        profileGpsOnlyConnectedRow = gpsBleOnlyPair.first
         profileGpsOnlyConnectedSwitch = gpsBleOnlyPair.second
-        gpsSettingsCard.addView(gpsBleOnlyPair.first)
+        gpsSettingsCard.addView(profileGpsOnlyConnectedRow)
         profileMaintenanceContainer.addView(gpsSettingsCard)
 
         // Plano unificado de revisões Bajaj
@@ -5406,70 +5446,6 @@ class MainActivity : Activity() {
         diagBox.addView(diagControlsText)
         diagBox.addView(diagBleText)
         parent.addView(diagBox)
-
-        // Modo Debug e Logs persistentes
-        val debugCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = M3Theme.roundedSurface(scheme.surfaceContainerLow, dp(16).toFloat())
-            clipToOutline = true
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, dp(8), 0, 0) }
-        }
-        val debugPair = createM3SwitchRow(
-            title = "Modo Debug (salvar logs)",
-            subtitle = "Salva eventos do Maps, BLE e alertas em arquivo para análise",
-            iconRes = R.drawable.ic_build_wrench,
-            checked = preferences.isDebugLoggingEnabled(),
-            contentDesc = "Ativar ou desativar salvamento completo de logs de debug"
-        ) { checked ->
-            preferences.setDebugLoggingEnabled(checked)
-            DebugLogManager.log("APP", "Modo Debug alterado pelo usuário: $checked")
-            toast(if (checked) "Modo Debug ativado — salvando logs" else "Modo Debug pausado (erros/crashes continuam salvos)")
-            refreshDiagnosticsUi()
-        }
-        debugLoggingSwitch = debugPair.second
-        val debugTextCol = debugPair.first.getChildAt(1) as LinearLayout
-        debugLoggingSubtitleText = debugTextCol.getChildAt(1) as TextView
-        debugCard.addView(debugPair.first)
-        debugCard.addView(createHorizontalHairline())
-
-        val debugBtnRow = createTwoColRow(bottomMarginDp = 0).apply {
-            setPadding(dp(12), dp(10), dp(12), dp(12))
-        }
-        val btnViewLogs = createM3Button(
-            btnText = "Ver logs",
-            iconRes = R.drawable.ic_search,
-            bgColor = scheme.secondaryContainer,
-            contentColor = scheme.onSecondaryContainer,
-            rippleColor = scheme.rippleOnSurface,
-            bottomMarginDp = 0
-        ) {
-            openDebugLogsDialog()
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1.0f).apply {
-                setMargins(0, 0, dp(4), 0)
-            }
-        }
-        val btnExportLogs = createM3Button(
-            btnText = "Exportar .txt",
-            iconRes = R.drawable.ic_content_copy,
-            bgColor = scheme.primaryContainer,
-            contentColor = scheme.onPrimaryContainer,
-            rippleColor = scheme.rippleOnSurface,
-            bottomMarginDp = 0
-        ) {
-            launchDebugLogExport()
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1.0f).apply {
-                setMargins(dp(4), 0, 0, 0)
-            }
-        }
-        debugBtnRow.addView(btnViewLogs)
-        debugBtnRow.addView(btnExportLogs)
-        debugCard.addView(debugBtnRow)
-        parent.addView(debugCard)
     }
 
     private fun openDebugLogsDialog() {
@@ -5787,10 +5763,30 @@ class MainActivity : Activity() {
             profileNextServiceDaysText.setTextColor(scheme.onSurfaceVariant)
         }
 
-        // 5. Switches GPS
-        if (profileGpsEnabledSwitch.isChecked != snapshot.gpsEnabled) {
-            profileGpsEnabledSwitch.isChecked = snapshot.gpsEnabled
-        }
+        // 5. Modo de controle (Apenas por data vs Data + KM via GPS)
+        val dateOnlySelected = !snapshot.gpsEnabled
+        profileDateOnlyModeChip.background = M3Theme.interactiveSurface(
+            context = this,
+            bgColor = if (dateOnlySelected) scheme.primaryContainer else scheme.surfaceContainerHigh,
+            radiusPx = dp(M3Shape.MEDIUM_DP).toFloat(),
+            rippleColor = scheme.rippleOnSurface,
+            focusStrokeColor = scheme.primary
+        )
+        profileDateOnlyModeLabel.setTextColor(if (dateOnlySelected) scheme.onPrimaryContainer else scheme.onSurfaceVariant)
+
+        profileGpsAndDateModeChip.background = M3Theme.interactiveSurface(
+            context = this,
+            bgColor = if (!dateOnlySelected) scheme.primaryContainer else scheme.surfaceContainerHigh,
+            radiusPx = dp(M3Shape.MEDIUM_DP).toFloat(),
+            rippleColor = scheme.rippleOnSurface,
+            focusStrokeColor = scheme.primary
+        )
+        profileGpsAndDateModeLabel.setTextColor(if (!dateOnlySelected) scheme.onPrimaryContainer else scheme.onSurfaceVariant)
+
+        val gpsVis = if (snapshot.gpsEnabled) View.VISIBLE else View.GONE
+        profileGpsOnlyConnectedDivider.visibility = gpsVis
+        profileGpsOnlyConnectedRow.visibility = gpsVis
+
         if (profileGpsOnlyConnectedSwitch.isChecked != snapshot.gpsOnlyWhenConnected) {
             profileGpsOnlyConnectedSwitch.isChecked = snapshot.gpsOnlyWhenConnected
         }
@@ -7022,7 +7018,7 @@ class MainActivity : Activity() {
 
     private fun createHorizontalHairline(): View {
         return View(this).apply {
-            setBackgroundColor(scheme.outlineVariant)
+            setBackgroundColor(M3Theme.withAlpha(scheme.outlineVariant, 0x55))
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)).apply {
                 setMargins(dp(16), 0, dp(16), 0)
             }

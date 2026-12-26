@@ -145,6 +145,8 @@ class BajajBleManager(
         syncCallStateToCluster()
     }
     private var hasActiveSmartAppAlerts = false
+    private var hasActiveMissedCallAlert = false
+    private var pendingIncomingPlaceholderRunnable: Runnable? = null
     private var lastCallDebugSummary = "Livre"
     private var lastStatusMessage = "Desconectado"
 
@@ -1033,27 +1035,60 @@ class BajajBleManager(
             }
         }
 
+        if (resolvedState != BajajProtocol.CALL_INCOMING || !isPlaceholderCallerName(resolvedName)) {
+            pendingIncomingPlaceholderRunnable?.let { mainHandler.removeCallbacks(it) }
+            pendingIncomingPlaceholderRunnable = null
+        }
+
+        if (resolvedState == BajajProtocol.CALL_INCOMING && isPlaceholderCallerName(resolvedName)) {
+            if (currentCallState == BajajProtocol.CALL_INCOMING && !isPlaceholderCallerName(currentCallerName)) {
+                sendPhoneStatus(callState = BajajProtocol.CALL_INCOMING, caller = currentCallerName)
+                mainHandler.post { onDiagnosticsUpdated?.invoke() }
+                return
+            }
+            if (currentCallState != BajajProtocol.CALL_INCOMING) {
+                if (pendingIncomingPlaceholderRunnable == null) {
+                    val runnable = Runnable {
+                        pendingIncomingPlaceholderRunnable = null
+                        if (telephonyCallState == TelephonyManager.CALL_STATE_RINGING ||
+                            (notificationCallActive && notificationCallState == BajajProtocol.CALL_INCOMING)
+                        ) {
+                            val fallbackName = pickBestCallerName(telephonyCallerName, notificationCallerName)
+                                .ifBlank { "Chamada recebida" }
+                            sendPhoneStatus(callState = BajajProtocol.CALL_INCOMING, caller = fallbackName)
+                            mainHandler.post { onDiagnosticsUpdated?.invoke() }
+                        }
+                    }
+                    pendingIncomingPlaceholderRunnable = runnable
+                    mainHandler.postDelayed(runnable, 350L)
+                }
+                return
+            }
+        }
+
         sendPhoneStatus(callState = resolvedState, caller = resolvedName)
         mainHandler.post { onDiagnosticsUpdated?.invoke() }
+    }
+
+    private fun isPlaceholderCallerName(name: String): Boolean {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return true
+        val low = trimmed.lowercase(Locale.getDefault())
+        return low == "chamada recebida" ||
+            low == "em ligação" ||
+            low == "em ligacao" ||
+            low == "discando..." ||
+            low == "ligação" ||
+            low == "ligacao" ||
+            low.startsWith("ligação ") ||
+            low.startsWith("ligacao ")
     }
 
     private fun pickBestCallerName(primary: String, secondary: String): String {
         val p = primary.trim()
         val s = secondary.trim()
-        fun isPlaceholder(name: String): Boolean {
-            if (name.isEmpty()) return true
-            val low = name.lowercase(Locale.getDefault())
-            return low == "chamada recebida" ||
-                low == "em ligação" ||
-                low == "em ligacao" ||
-                low == "discando..." ||
-                low == "ligação" ||
-                low == "ligacao" ||
-                low.startsWith("ligação ") ||
-                low.startsWith("ligacao ")
-        }
-        val pIsPlaceholder = isPlaceholder(p)
-        val sIsPlaceholder = isPlaceholder(s)
+        val pIsPlaceholder = isPlaceholderCallerName(p)
+        val sIsPlaceholder = isPlaceholderCallerName(s)
         if (pIsPlaceholder && !sIsPlaceholder) return s
         if (!pIsPlaceholder && sIsPlaceholder) return p
         val pLooksNumeric = p.count { it.isDigit() } >= 6 && p.all { it.isDigit() || it in setOf('+', '-', ' ', '(', ')') }
@@ -2128,6 +2163,7 @@ class BajajBleManager(
         val cleanName = cleanForClusterText(callerName).ifBlank { "Alerta" }
         val cleanNum = cleanForClusterText(callerNumber).ifBlank { "App" }
         val packet = BajajProtocol.createMissedCallPacket(cleanName, cleanNum)
+        hasActiveMissedCallAlert = true
         enqueueWrite(CHAR_CALLS, packet, replacePending = false)
         lastAlertDispatchSummary = "Chamada perdida: \"$cleanName\""
         Log.d(TAG, "Enfileirado CHAR_CALLS: $cleanName")
@@ -2139,6 +2175,7 @@ class BajajBleManager(
     fun sendAlertNotification(alertType: Byte, message: String) {
         val cleanMsg = cleanForClusterText(message).ifBlank { "Nova mensagem" }
         val packet = BajajProtocol.createAlertPacket(alertType, cleanMsg)
+        hasActiveSmartAppAlerts = true
         enqueueWrite(CHAR_ALERTS, packet, replacePending = false)
         val kind = if (alertType == BajajProtocol.ALERT_SMS) "SMS" else "Mensagens"
         lastAlertDispatchSummary = "Piscando ($kind): \"$cleanMsg\""
@@ -2150,12 +2187,22 @@ class BajajBleManager(
 
     fun clearPanelAlerts() {
         hasActiveSmartAppAlerts = false
+        hasActiveMissedCallAlert = false
         enqueueWrite(CHAR_ALERTS, ByteArray(40), replacePending = true)
         enqueueWrite(CHAR_CALLS, ByteArray(74), replacePending = true)
         lastAlertDispatchSummary = "Alertas limpos no painel"
         Log.d(TAG, "Limpeza enviada para CHAR_ALERTS e CHAR_CALLS")
         DebugLogManager.log("ALERT", "Cleared CHAR_ALERTS and CHAR_CALLS")
         recordDebug("Limpeza enviada ao painel")
+        mainHandler.post { onDiagnosticsUpdated?.invoke() }
+    }
+
+    fun clearMissedCallIfActive() {
+        if (!hasActiveMissedCallAlert) return
+        hasActiveMissedCallAlert = false
+        enqueueWrite(CHAR_CALLS, ByteArray(74), replacePending = true)
+        lastAlertDispatchSummary = "Chamada perdida limpa no painel"
+        DebugLogManager.log("CALL", "Cleared CHAR_CALLS (missed call notification dismissed)")
         mainHandler.post { onDiagnosticsUpdated?.invoke() }
     }
 

@@ -43,6 +43,7 @@ class MapsNotificationListener : NotificationListenerService() {
     private val recentRoadAlertTimestamps = LinkedHashMap<String, Long>()
     private val activeMonitoredAlertKeys = LinkedHashSet<String>()
     private val activeCallKeys = LinkedHashSet<String>()
+    private val activeMissedCallKeys = LinkedHashSet<String>()
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var mediaSessionManager: MediaSessionManager? = null
@@ -561,21 +562,28 @@ class MapsNotificationListener : NotificationListenerService() {
             return
         }
 
-        if (!preferences.isPackageSelectedForAlerts(pkg)) {
-            return
-        }
-
-        val title = (
+        val sbnKey = sbn.key ?: "$pkg:${sbn.id}"
+        val rawTitle = (
             extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
                 ?: extras.getCharSequence("android.title")?.toString()
                 ?: ""
             ).trim()
-        val text = (
+        val rawText = (
             extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
                 ?: extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
                 ?: extras.getCharSequence("android.text")?.toString()
                 ?: ""
             ).trim()
+        if (isMissedCallNotification(rawTitle, rawText)) {
+            activeMissedCallKeys.add(sbnKey)
+        }
+
+        if (!preferences.isPackageSelectedForAlerts(pkg)) {
+            return
+        }
+
+        val title = rawTitle
+        val text = rawText
 
         if (!isValidMessageAlert(title, text)) {
             return
@@ -589,7 +597,6 @@ class MapsNotificationListener : NotificationListenerService() {
         }
 
         // Avoid re-flashing cluster on silent updates (FLAG_ONLY_ALERT_ONCE)
-        val sbnKey = sbn.key ?: "$pkg:${sbn.id}"
         val contentSig = "$pkg|$title|$text"
         val prev = activeAlertSignatures[sbnKey]
         val isOnlyAlertOnce = (notification.flags and Notification.FLAG_ONLY_ALERT_ONCE) != 0
@@ -1029,6 +1036,16 @@ class MapsNotificationListener : NotificationListenerService() {
         }
 
         val prefs = getPrefs()
+        val wasMissedCallKey = activeMissedCallKeys.remove(fallbackKey)
+        val removedTitle = notification.extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
+        val removedText = notification.extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+        if (wasMissedCallKey || isMissedCallNotification(removedTitle, removedText)) {
+            if (!hasActiveMissedCallNotifications()) {
+                activeMissedCallKeys.clear()
+                bleManager.clearMissedCallIfActive()
+            }
+        }
+
         if (wasMonitoredKey || prefs.isPackageSelectedForAlerts(pkg)) {
             if (!hasActiveMonitoredAppNotifications(prefs)) {
                 activeMonitoredAlertKeys.clear()
@@ -1118,6 +1135,31 @@ class MapsNotificationListener : NotificationListenerService() {
             return false
         }
         return true
+    }
+
+    private fun isMissedCallNotification(title: String, text: String): Boolean {
+        val norm = GoogleMapsNotificationParser.normalizeForMatch("$title $text")
+        if (norm.isBlank()) return false
+        return norm.contains("chamada perdida") ||
+            norm.contains("chamadas perdidas") ||
+            norm.contains("ligacao perdida") ||
+            norm.contains("ligacoes perdidas") ||
+            norm.contains("missed call") ||
+            norm.contains("missed voice call") ||
+            norm.contains("missed video call")
+    }
+
+    private fun hasActiveMissedCallNotifications(): Boolean {
+        return try {
+            activeNotifications?.any { active ->
+                val ex = active.notification?.extras ?: return@any false
+                val t = ex.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
+                val x = ex.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+                isMissedCallNotification(t, x)
+            } == true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun hasActiveMonitoredAppNotifications(prefs: AppPreferences): Boolean {
