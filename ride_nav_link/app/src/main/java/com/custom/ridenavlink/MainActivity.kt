@@ -86,6 +86,9 @@ class MainActivity : Activity() {
     private var savedScrollY = 0
     private var welcomeDialogShownThisSession = false
     private var alwaysLocationPromptShownThisSession = false
+    private var notificationListenerPromptShownThisSession = false
+    private var pendingReturnFromNotificationSettings = false
+    private var pendingGuidedOnboardingFlow = false
 
     // Top App Bar & Status
     private lateinit var statusChipContainer: LinearLayout
@@ -259,7 +262,7 @@ class MainActivity : Activity() {
         if (preferences.isAutoStartEnabled()) {
             BajajForegroundService.startService(this)
         }
-        promptBatteryOptimizationOnce()
+        val showWelcomeFirst = preferences.shouldShowWelcomeDialog()
 
         buildUserInterface()
         setupEdgeToEdgeWindow()
@@ -294,12 +297,14 @@ class MainActivity : Activity() {
             ) {
                 requestBlePermissions()
             }
-            requestBlePermissions()
+            if (!showWelcomeFirst) {
+                requestBlePermissions()
+            }
         }
 
         rootLayout.post {
             if (!showWelcomeNoticeDialogIfNeeded()) {
-                showAlwaysLocationPromptIfNeeded()
+                continueGuidedPermissionPrompts()
             }
             handleIncomingDeepLink(intent)
         }
@@ -357,6 +362,16 @@ class MainActivity : Activity() {
         refreshBikeModelUi()
         refreshDiagnosticsUi()
         bleManager.pushCurrentStateToUi()
+
+        if (pendingReturnFromNotificationSettings) {
+            pendingReturnFromNotificationSettings = false
+            if (MapsNotificationListener.isEnabledInSettings(this)) {
+                toast("Leitura de notificações ativada!")
+            }
+            rootLayout.post {
+                continueGuidedPermissionPrompts()
+            }
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -2567,19 +2582,31 @@ class MainActivity : Activity() {
         dialogContent.addView(listShell)
 
         var subtitleRef: TextView? = null
+        val formatSelectedCount = { count: Int ->
+            when (count) {
+                0 -> "Nenhum app selecionado"
+                1 -> "1 app selecionado para o painel"
+                else -> "$count apps selecionados para o painel"
+            }
+        }
         val updateSubtitleCount = {
-            subtitleRef?.text = "${currentSelection.size} app(s) selecionado(s) para envio ao painel"
+            subtitleRef?.text = formatSelectedCount(currentSelection.size)
         }
 
         val handle = createM3Dialog(
             title = "Selecionar apps para notificação",
-            subtitle = "${currentSelection.size} app(s) selecionado(s) para envio ao painel",
+            subtitle = formatSelectedCount(currentSelection.size),
             content = dialogContent,
             confirmText = "Salvar"
         ) { dlg ->
             preferences.setSelectedNotificationPackages(currentSelection)
             refreshSelectedAppsSummary()
-            toast("${currentSelection.size} app(s) salvos")
+            val savedText = when (currentSelection.size) {
+                0 -> "Nenhum app selecionado"
+                1 -> "1 app salvo"
+                else -> "${currentSelection.size} apps salvos"
+            }
+            toast(savedText)
             dlg.dismiss()
         }
         subtitleRef = handle.subtitleView
@@ -2766,7 +2793,7 @@ class MainActivity : Activity() {
             presetRow.addView(touchWrapper)
         }
 
-        addPresetChip("Padrão msgs", R.drawable.ic_chat_message, true) {
+        addPresetChip("Apps de mensagem", R.drawable.ic_chat_message, true) {
             currentSelection.addAll(AppPreferences.DEFAULT_NOTIFICATION_PACKAGES)
         }
         addPresetChip("Desmarcar todos", R.drawable.ic_close, false) {
@@ -3991,7 +4018,7 @@ class MainActivity : Activity() {
             M3Theme.applyRole(this, M3TypeRole.TITLE_MEDIUM, scheme.onPrimaryContainer)
         }
         val heroSub = TextView(this).apply {
-            text = "Navegação, alertas e telemetria para painéis Bajaj"
+            text = "Configure em poucos passos para espelhar rotas e alertas no painel"
             M3Theme.applyRole(this, M3TypeRole.BODY_SMALL, scheme.onPrimaryContainer)
         }
         heroTextCol.addView(heroTitle)
@@ -3999,6 +4026,12 @@ class MainActivity : Activity() {
         heroCard.addView(heroIconWrap)
         heroCard.addView(heroTextCol)
         scrollContent.addView(heroCard)
+
+        scrollContent.addView(TextView(this).apply {
+            text = "Permissões que vamos pedir"
+            M3Theme.applyRole(this, M3TypeRole.LABEL_LARGE, scheme.primary)
+            setPadding(dp(2), dp(2), dp(2), dp(6))
+        })
 
         fun addWelcomeInfoCard(
             iconRes: Int,
@@ -4046,35 +4079,41 @@ class MainActivity : Activity() {
         }
 
         addWelcomeInfoCard(
-            iconRes = R.drawable.ic_map,
-            titleText = "Depende das notificações do Google Maps",
-            bodyText = "O app espelha em tempo real o que o Google Maps publica na notificação. Se o Maps atrasar ou enviar uma distância ou seta incorreta, o painel exibirá exatamente essa informação."
+            iconRes = R.drawable.ic_bluetooth,
+            titleText = "Bluetooth (Dispositivos próximos)",
+            bodyText = "Encontra e conecta automaticamente ao painel da moto para enviar setas, chamadas e status."
+        )
+        addWelcomeInfoCard(
+            iconRes = R.drawable.ic_notifications,
+            titleText = "Acesso às notificações",
+            bodyText = "Lê as curvas do Google Maps, mensagens do WhatsApp e chamadas recebidas para exibir no painel."
+        )
+        addWelcomeInfoCard(
+            iconRes = R.drawable.ic_location_pin,
+            titleText = "Localização (o tempo todo)",
+            bodyText = "Conclui a contagem regressiva até o destino quando o Maps oculta a notificação perto da chegada e mede o odômetro GPS."
+        )
+        addWelcomeInfoCard(
+            iconRes = R.drawable.ic_battery,
+            titleText = "Bateria em segundo plano",
+            bodyText = "Evita que o Android feche o app no bolso e permite conexão automática assim que você subir na moto."
         )
         addWelcomeInfoCard(
             iconRes = R.drawable.ic_warning,
-            titleText = "Curvas muito próximas em sequência",
-            bodyText = "O painel da moto mostra apenas uma manobra por vez. Em curvas coladas (ex.: esquerda seguida de direita) ou saídas rápidas, a troca pode ser imediata ou não antecipar a segunda curva. Use sempre como apoio visual e priorize a sinalização real da via.",
+            titleText = "100% offline, gratuito e seguro",
+            bodyText = "O painel exibe uma manobra por vez (em curvas muito próximas, priorize sempre a sinalização da via). Sem anúncios ou coleta de dados.",
             tintBg = scheme.warningContainer,
             iconTint = scheme.onWarningContainer,
             titleColor = scheme.onWarningContainer,
             bodyColor = scheme.onWarningContainer
-        )
-        addWelcomeInfoCard(
-            iconRes = R.drawable.ic_location_pin,
-            titleText = "Reta final até o destino",
-            bodyText = "Quando o Google Maps encerra a notificação faltando poucos metros para o destino, o app ativa o GPS apenas nesse trecho final para concluir a contagem regressiva até a chegada."
-        )
-        addWelcomeInfoCard(
-            iconRes = R.drawable.ic_favorite,
-            titleText = "Projeto independente e gratuito",
-            bodyText = "Feito de motociclista para motociclista, 100% offline e sem anúncios. Você pode apoiar o desenvolvimento a qualquer momento na aba Perfil."
         )
 
         scroll.addView(scrollContent)
         wrapper.addView(scroll)
 
         val dontShowAgainCheck = CheckBox(this).apply {
-            text = "Não mostrar esta mensagem novamente"
+            text = "Não mostrar esta apresentação novamente"
+            isChecked = true
             setTextColor(scheme.onSurface)
             textSize = 13f
             buttonTintList = ColorStateList.valueOf(scheme.primary)
@@ -4090,19 +4129,95 @@ class MainActivity : Activity() {
         wrapper.addView(dontShowAgainCheck)
 
         val handle = createM3Dialog(
-            title = "Projeto Independente",
-            subtitle = "Feito de motociclista para motociclista",
+            title = "Configuração inicial",
+            subtitle = "Saiba por que cada permissão é necessária",
             content = wrapper,
-            cancelText = "Fechar",
-            confirmText = "Entendi"
+            cancelText = "Agora não",
+            confirmText = "Configurar permissões"
         ) { dlg ->
             if (dontShowAgainCheck.isChecked) {
                 preferences.setHideWelcomeDialog(true)
             }
+            pendingGuidedOnboardingFlow = true
             dlg.dismiss()
+            if (!checkBlePermissions()) {
+                requestBlePermissions()
+            } else {
+                continueGuidedPermissionPrompts()
+            }
+        }
+        handle.dialog.show()
+        return true
+    }
+
+    private fun continueGuidedPermissionPrompts() {
+        if (showNotificationListenerPromptIfNeeded()) return
+        if (!alwaysLocationPromptShownThisSession && !hasAlwaysLocationPermission()) {
+            showAlwaysLocationPromptIfNeeded()
+            return
+        }
+        pendingGuidedOnboardingFlow = false
+        promptBatteryOptimizationOnce()
+    }
+
+    private fun showNotificationListenerPromptIfNeeded(): Boolean {
+        if (notificationListenerPromptShownThisSession || MapsNotificationListener.isEnabledInSettings(this)) {
+            return false
+        }
+        notificationListenerPromptShownThisSession = true
+
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        content.addView(TextView(this).apply {
+            text = "O RideNav Link precisa da permissão de Acesso às notificações para ler as curvas do Google Maps, mensagens do WhatsApp e o nome de quem está ligando."
+            M3Theme.applyRole(this, M3TypeRole.BODY_MEDIUM, scheme.onSurfaceVariant)
+            setLineSpacing(0f, 1.35f)
+            setPadding(0, 0, 0, dp(12))
+        })
+
+        val stepsCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = M3Theme.roundedSurface(scheme.surfaceContainerHigh, dp(14).toFloat())
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+        }
+        stepsCard.addView(TextView(this).apply {
+            text = "Como ativar:"
+            M3Theme.applyRole(this, M3TypeRole.LABEL_LARGE, scheme.onSurface)
+            setPadding(0, 0, 0, dp(6))
+        })
+        stepsCard.addView(TextView(this).apply {
+            text = "1. Toque em \"Abrir configurações\" abaixo.\n2. Encontre RideNav Link na lista e ative a chave."
+            M3Theme.applyRole(this, M3TypeRole.BODY_SMALL, scheme.onSurfaceVariant)
+            setLineSpacing(0f, 1.40f)
+        })
+        content.addView(stepsCard)
+
+        val handle = createM3Dialog(
+            title = "Ativar leitura de notificações",
+            subtitle = "Necessário para Google Maps e WhatsApp",
+            content = content,
+            cancelText = "Depois",
+            confirmText = "Abrir configurações"
+        ) { dlg ->
+            pendingReturnFromNotificationSettings = true
+            dlg.dismiss()
+            try {
+                startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            } catch (_: Exception) {
+                pendingReturnFromNotificationSettings = false
+                openAppDetailsSettings()
+            }
         }
         handle.dialog.setOnDismissListener {
-            showAlwaysLocationPromptIfNeeded()
+            if (!pendingReturnFromNotificationSettings && pendingGuidedOnboardingFlow) {
+                rootLayout.post { continueGuidedPermissionPrompts() }
+            }
         }
         handle.dialog.show()
         return true
@@ -4294,6 +4409,31 @@ class MainActivity : Activity() {
         autoStartRow.addView(autoStartSwitch)
         autoStartRow.setOnClickListener { autoStartSwitch.toggle() }
         recommendedCard.addView(autoStartRow)
+
+        val autoStartNoticeBox = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.TOP
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = M3Theme.roundedSurface(
+                bgColor = scheme.surfaceContainerHigh,
+                radiusPx = dp(M3Shape.MEDIUM_DP).toFloat()
+            )
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                setMargins(dp(16), 0, dp(16), dp(12))
+            }
+        }
+        val autoNoticeIcon = M3Theme.makeTintedIcon(this, R.drawable.ic_sync, 16, scheme.primary)
+        (autoNoticeIcon.layoutParams as LinearLayout.LayoutParams).setMargins(0, dp(2), dp(8), 0)
+        autoStartNoticeBox.addView(autoNoticeIcon)
+        autoStartNoticeBox.addView(TextView(this).apply {
+            text = "Ao ativar esta opção, o aplicativo fica pronto em segundo plano e conecta automaticamente assim que você subir na moto. Isso pode consumir um pouco mais de bateria e dados em segundo plano."
+            M3Theme.applyType(this, 12f, bold = false, color = scheme.onSurfaceVariant)
+            setLineSpacing(dp(2).toFloat(), 1.0f)
+        })
+        recommendedCard.addView(autoStartNoticeBox)
         recommendedCard.addView(createHorizontalHairline())
 
         val batteryRow = createRecommendedRow(
@@ -4521,12 +4661,12 @@ class MainActivity : Activity() {
         if (::autoStartSubtitleText.isInitialized) {
             autoStartSubtitleText.text = if (autoStartOn) {
                 if (BajajForegroundService.isRunning) {
-                    "Ativo • serviço rodando e inicia com o celular"
+                    "Ativo • conecta automaticamente ao ligar a moto"
                 } else {
-                    "Ativo • inicia automaticamente ao ligar o celular"
+                    "Ativo • inicia automaticamente com o celular"
                 }
             } else {
-                "Pausado • ative para reconexão automática em fundo"
+                "Desativado • conecte manualmente ao abrir o app"
             }
             if (autoStartSwitch.isChecked != autoStartOn) {
                 autoStartSwitch.isChecked = autoStartOn
@@ -7165,6 +7305,11 @@ class MainActivity : Activity() {
                 actionLabel = "Conceder permissões"
             ) {
                 requestBlePermissions()
+            }
+        }
+        if (pendingGuidedOnboardingFlow || !MapsNotificationListener.isEnabledInSettings(this)) {
+            rootLayout.post {
+                continueGuidedPermissionPrompts()
             }
         }
     }

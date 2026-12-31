@@ -143,7 +143,7 @@ object GoogleMapsNotificationParser {
         return Normalizer.normalize(input, Normalizer.Form.NFD)
             .replace("\\p{InCombiningDiacriticalMarks}+".toRegex(), "")
             .lowercase(Locale.US)
-            .replace("\\s+".toRegex(), " ")
+            .replace("[\\s\\u00A0\\u202F]+".toRegex(), " ")
             .trim()
     }
 
@@ -518,7 +518,7 @@ object GoogleMapsNotificationParser {
             effectiveTotalForArrival in 0..45 &&
             (parsedTurnDist == null || parsedTurnDist <= 45)
         val hasExplicitTurnVerb =
-            "\\b(?:vire|virar|dobre|dobrar|curva|faca (?:o|um) retorno|retorne|retorno|turn|u-turn|u turn|balsa|ferry|chegou|arrived|saia do estacionamento)\\b"
+            "\\b(?:vire|virar|dobre|dobrar|curva|faca (?:o|um) retorno|retorne|retorno|mantenha|fique|pegue|pegar|tome|tomar|use|usar|saia|sair|converg\\w*|incorpore\\w*|bifurc\\w*|turn|u-turn|u turn|keep|stay|take|exit|merge|fork|balsa|ferry|chegou|chegando|arrived|arriving|saia do estacionamento)\\b"
                 .toRegex()
                 .containsMatchIn(maneuverSourceNorm)
         val iconIsAuthoritativeRes = iconManeuverCode != null && iconConfidenceScore >= 0.99f
@@ -526,8 +526,10 @@ object GoogleMapsNotificationParser {
             iconIsAuthoritativeRes -> iconManeuverCode
             textIsRoundabout && !iconIsRoundabout -> textManeuver
             iconIsRoundabout && !textIsRoundabout -> {
-                if (textManeuver != null && hasExplicitTurnVerb && textManeuver != BajajProtocol.ARROW_STRAIGHT_SOLID) {
+                if (textManeuver != null && (hasExplicitTurnVerb || textManeuver != BajajProtocol.ARROW_STRAIGHT_SOLID)) {
                     textManeuver
+                } else if (textManeuver == BajajProtocol.ARROW_STRAIGHT_SOLID && iconConfidenceScore > 0f && iconConfidenceScore < 0.85f) {
+                    BajajProtocol.ARROW_STRAIGHT_SOLID
                 } else {
                     iconManeuverCode
                 }
@@ -832,9 +834,9 @@ object GoogleMapsNotificationParser {
             }
         }
 
-        // Destination icon/maneuver within final 50m
+        // Destination icon/maneuver within final 35m (avoid jumping to 0m when Maps omits distance or is > 35m)
         if (detectedManeuver == BajajProtocol.ARROW_DESTINATION_SOLID &&
-            (parsedTurnDist == null || parsedTurnDist <= 50) &&
+            (parsedTurnDist != null && parsedTurnDist <= 35) &&
             (totalDist == null || totalDist <= 80)
         ) {
             return true
@@ -1094,6 +1096,7 @@ object GoogleMapsNotificationParser {
                 text.contains("wrong way") -> BajajProtocol.ARROW_WRONG_WAY
 
             text.contains("chegou") ||
+                text.contains("chegando") ||
                 text.contains("destino") ||
                 text.contains("destination") ||
                 text.contains("arrived") ||

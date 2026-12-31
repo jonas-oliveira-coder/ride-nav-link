@@ -514,7 +514,7 @@ object GoogleMapsIconParser {
         for (i in 0 until (gridW * gridH)) {
             val pixel = argb[i]
             val alpha = (pixel ushr 24) and 0xFF
-            if (alpha >= 180) {
+            if (alpha >= 230) {
                 val d = abs(pixelLuma(pixel) - bgLuma)
                 diffs[i] = d
                 if (d > maxDiff) maxDiff = d
@@ -646,7 +646,7 @@ object GoogleMapsIconParser {
                     val coveredOctants = octantHits.count { it >= 1 }
                     val strongOctants = octantHits.count { it >= 2 }
                     val centered = abs(candCx - midX) <= boxW * 0.24
-                    if (centered && coreDensity <= 0.22 && coveredOctants >= 7 && (r < 8.0 || strongOctants >= 5)) {
+                    if (centered && coreDensity <= 0.16 && coveredOctants >= 7 && (r < 8.0 || strongOctants >= 5)) {
                         // Ray-cast 8 directions from (candCx, candCy) to ensure the ring actually encloses its center
                         var rayHits = 0
                         for (dir in 0 until 8) {
@@ -690,9 +690,11 @@ object GoogleMapsIconParser {
         val exitMinR = bestR * 1.32
         val sectorWeight = DoubleArray(7) // index 0..6 => 135°, 90°, 45°, 0°, 315°, 270°, 225°
         var totalExitPixels = 0
+        var stemHits = 0
 
         fun accumulateExitPixels(mask: BooleanArray): Int {
             var count = 0
+            stemHits = 0
             sectorWeight.fill(0.0)
             for (gy in minY..maxY) {
                 for (gx in minX..maxX) {
@@ -700,8 +702,12 @@ object GoogleMapsIconParser {
                     val dx = gx - bestCx
                     val dy = gy - bestCy
                     val dist = sqrt(dx * dx + dy * dy)
+                    val angleDeg = (Math.toDegrees(atan2(dx, -dy)) + 360.0) % 360.0
+                    if (dist > bestR * 1.35 && angleDeg in 160.0..200.0) {
+                        stemHits++
+                        continue
+                    }
                     if (dist > exitMinR) {
-                        val angleDeg = (Math.toDegrees(atan2(dx, -dy)) + 360.0) % 360.0
                         // Exclude the vertical entry stem directly below the ring (160..200 deg)
                         if (angleDeg in 160.0..200.0) continue
                         val weight = (dist - exitMinR) + 1.0
@@ -725,6 +731,9 @@ object GoogleMapsIconParser {
         totalExitPixels = accumulateExitPixels(primaryMask)
         if (totalExitPixels < 3 && primaryMask !== fgMask) {
             totalExitPixels = accumulateExitPixels(fgMask)
+        }
+        if (stemHits < 2) {
+            return null
         }
 
         val inferredExit = if (totalExitPixels < 3) {
@@ -756,7 +765,7 @@ object GoogleMapsIconParser {
             roundaboutExit = inferredExit,
             isRoundabout = true,
             confidence = "bitmap:roundabout:pos$inferredExit",
-            confidenceScore = 0.95f,
+            confidenceScore = 0.80f,
             source = "bmp:roundabout:pos$inferredExit"
         )
     }

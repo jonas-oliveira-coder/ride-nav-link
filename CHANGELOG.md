@@ -1,5 +1,37 @@
 # Changelog
 
+## [2.5.1] - 2026-12-31
+
+### 🇺🇸 English
+- **Monotonic turn countdown & fluid arrival**:
+  - Preserves smooth GPS countdown (`50 → 40 → 30 → 20 → 10 → 0 m`) when Google Maps omits turn distance below `50 m` or repeats quantized anchors, preventing upward distance jumps.
+  - Clears `isApproachingDestination` cleanly when new turns/roundabouts appear, and treats `"Chegando"` / `"Arriving"` as final approach rather than instant `0 m` arrival, preserving the real destination address and holding arrival cleanly before `NAV OFF`.
+  - Expands `isFinalLegGpsOnly` so straight/destination final legs (`11..120 m`) continue counting down via GPS if Maps clears its notification early.
+- **Icon & parser stability**:
+  - Hardened `GoogleMapsIconParser.detectRoundaboutFromMask` (requires entry stem + clean ring interior) to eliminate false-positive roundabout detections on circular icon borders.
+  - Normalized Unicode NBSP (`\u00A0` / `\u202F`) in distances and protected explicit maneuver verbs from low-confidence icon overrides.
+- **WhatsApp alerts & group calls**:
+  - Extracts latest message from `Notification.EXTRA_MESSAGES` (`MessagingStyle`), unlocks content updates with `FLAG_ONLY_ALERT_ONCE`, strips `(N mensagens)` from group titles, and pulse-resets `CHAR_ALERTS` (`0410`) with GATT retry/reconnect sync.
+  - Prioritizes `conversationTitle` / `EXTRA_TITLE` for group calls, restricts `isCallCandidate` to real call packages/CallStyle, and isolates `activeNotificationCallKey` so caller/group names never swap.
+- **Guided onboarding & UI polish**:
+  - Added upfront M3 Expressive welcome screen explaining all permissions (Bluetooth, Notifications, Background Location, Battery) before requesting them, plus a step-by-step guided prompt to enable Notification Listener access.
+  - Renamed `"Padrão msgs"` to `"Apps de mensagem"` with proper pluralization, and added a background-mode notice explaining automatic bike connection vs. light battery/data usage.
+
+### 🇧🇷 Português (BR)
+- **Contagem regressiva monotônica e chegada fluida**:
+  - Preserva a contagem regressiva suave pelo GPS (`50 → 40 → 30 → 20 → 10 → 0 m`) quando o Google Maps omite a distância abaixo de `50 m` ou repete âncoras quantizadas, evitando saltos de distância para cima.
+  - Limpa `isApproachingDestination` ao surgir nova curva/rotatória e trata `"Chegando"` como aproximação final (sem pular direto para `0 m` / texto genérico), preservando o endereço real do destino e segurando a chegada antes do `NAV OFF`.
+  - Expande `isFinalLegGpsOnly` para concluir a contagem pelo GPS em trechos finais (`11..120 m`) mesmo quando o Maps limpa a notificação antes.
+- **Estabilidade de ícones e parser**:
+  - Reforçada a detecção de rotatória em `GoogleMapsIconParser.detectRoundaboutFromMask` (exigindo haste de entrada e interior limpo) para eliminar falsos positivos em bordas circulares.
+  - Normalização de espaços NBSP (`\u00A0` / `\u202F`) nas distâncias e proteção de verbos de manobra explícitos contra sobrescritas de baixa confiança.
+- **Alertas do WhatsApp e chamadas em grupo**:
+  - Leitura da última mensagem real em `Notification.EXTRA_MESSAGES` (`MessagingStyle`), desbloqueio de atualizações de conteúdo com `FLAG_ONLY_ALERT_ONCE`, limpeza de `(N mensagens)` no título de grupos e pulso de reset + retry/ressincronização em `CHAR_ALERTS` (`0410`).
+  - Prioridade de `conversationTitle` / `EXTRA_TITLE` para chamadas em grupo, restrição de `isCallCandidate` para apps/CallStyle reais e isolamento por `activeNotificationCallKey` para nunca trocar o nome de quem está ligando.
+- **Boas-vindas guiadas e melhorias de interface**:
+  - Nova tela inicial em Material 3 Expressive explicando todas as permissões (Bluetooth, Notificações, Localização o tempo todo e Bateria) antes de solicitá-las, além de guia passo a passo para ativar a leitura de notificações.
+  - Botão `"Padrão msgs"` renomeado para `"Apps de mensagem"` com pluralização corrigida e aviso explicativo na opção de segundo plano sobre conexão automática ao subir na moto.
+
 ## [2.5.0] - 2026-12-06
 
 ### 🇺🇸 English

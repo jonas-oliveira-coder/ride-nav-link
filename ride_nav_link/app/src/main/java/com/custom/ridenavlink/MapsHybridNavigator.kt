@@ -42,10 +42,75 @@ class MapsHybridNavigator(
     private val onGpsTrackingChanged: (Boolean) -> Unit
 ) {
 
+    internal data class SameManeuverAnchorResult(
+        val anchorTurnMeters: Int,
+        val anchorTotalMeters: Int,
+        val traveledSinceAnchorMeters: Double
+    )
+
     companion object {
-        private const val ARRIVAL_HOLD_DURATION_MS = 35_000L
-        private const val ARRIVAL_POST_CLEAR_MIN_MS = 25_000L
+        private const val ARRIVAL_HOLD_DURATION_MS = 20_000L
+        private const val ARRIVAL_POST_CLEAR_MIN_MS = 12_000L
+        private const val FINAL_LEG_TIMEOUT_MS = 45_000L
         private const val RECENT_DESTINATION_MEMORY_MS = 90_000L
+
+        internal fun cleanDestinationLabel(raw: String): String {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return ""
+            return trimmed.replace("^(?:em|no|na|at|in)\\s+".toRegex(RegexOption.IGNORE_CASE), "")
+                .trim()
+                .ifBlank { trimmed }
+        }
+
+        internal fun resolveSameManeuverAnchor(
+            anchorTurnMeters: Int,
+            traveledSinceAnchorMeters: Double,
+            currentInterpolatedTurn: Int,
+            currentInterpolatedTotal: Int,
+            parsedDistanceMeters: Int,
+            parsedTotalDistanceMeters: Int,
+            isTurnDistanceExact: Boolean,
+            hasValidEtd: Boolean
+        ): SameManeuverAnchorResult {
+            fun resolveEtd(turnForFloor: Int): Int {
+                if (!hasValidEtd) return -1
+                val incoming = max(turnForFloor, parsedTotalDistanceMeters)
+                return if (currentInterpolatedTotal >= 0) minOf(currentInterpolatedTotal, incoming) else incoming
+            }
+
+            if (!isTurnDistanceExact) {
+                return SameManeuverAnchorResult(
+                    anchorTurnMeters = anchorTurnMeters,
+                    anchorTotalMeters = resolveEtd(currentInterpolatedTurn),
+                    traveledSinceAnchorMeters = traveledSinceAnchorMeters
+                )
+            }
+
+            if (parsedDistanceMeters == anchorTurnMeters) {
+                return SameManeuverAnchorResult(
+                    anchorTurnMeters = anchorTurnMeters,
+                    anchorTotalMeters = resolveEtd(currentInterpolatedTurn),
+                    traveledSinceAnchorMeters = traveledSinceAnchorMeters
+                )
+            }
+
+            if (parsedDistanceMeters > currentInterpolatedTurn) {
+                val diff = parsedDistanceMeters - currentInterpolatedTurn
+                if (parsedDistanceMeters <= anchorTurnMeters + 50 && diff in 1..60) {
+                    return SameManeuverAnchorResult(
+                        anchorTurnMeters = parsedDistanceMeters,
+                        anchorTotalMeters = resolveEtd(currentInterpolatedTurn),
+                        traveledSinceAnchorMeters = diff.toDouble()
+                    )
+                }
+            }
+
+            return SameManeuverAnchorResult(
+                anchorTurnMeters = parsedDistanceMeters,
+                anchorTotalMeters = if (hasValidEtd) max(parsedDistanceMeters, parsedTotalDistanceMeters) else -1,
+                traveledSinceAnchorMeters = 0.0
+            )
+        }
     }
 
     private var activeProvider: NavProvider = NavProvider.GOOGLE_MAPS
@@ -204,22 +269,54 @@ class MapsHybridNavigator(
         val currentInterpolatedTurn = currentInterpolatedTurnMeters()
         val currentInterpolatedTotal = currentInterpolatedTotalMeters(currentInterpolatedTurn)
 
+        val cleanedLabel = cleanDestinationLabel(parsed.displayStreetText)
         if (parsed.isApproachingDestination || parsed.solidManeuverCode == BajajProtocol.ARROW_DESTINATION_SOLID) {
             isApproachingDestination = true
             lastDestinationSeenMs = now
-            if (parsed.displayStreetText.isNotBlank()) {
-                lastDestinationStreet = parsed.displayStreetText
+            if (cleanedLabel.isNotBlank() &&
+                !cleanedLabel.equals("Chegando", ignoreCase = true) &&
+                !cleanedLabel.equals("Google Maps", ignoreCase = true)
+            ) {
+                if (lastDestinationStreet.isBlank() ||
+                    cleanedLabel.length >= lastDestinationStreet.length ||
+                    !cleanedLabel.equals("Casa", ignoreCase = true)
+                ) {
+                    lastDestinationStreet = cleanedLabel
+                }
             }
-        } else if (parsed.isRerouting || (wasNavigating && anchorHasValidEtd && currentInterpolatedTotal >= 0 && parsed.totalDistanceMeters > currentInterpolatedTotal + 250)) {
+        } else if (
+            parsed.isRerouting ||
+            parsed.solidManeuverCode != BajajProtocol.ARROW_STRAIGHT_SOLID ||
+            parsed.distanceMeters > 250 ||
+            (wasNavigating && anchorHasValidEtd && currentInterpolatedTotal >= 0 && parsed.totalDistanceMeters > currentInterpolatedTotal + 250)
+        ) {
             isApproachingDestination = false
         }
 
-        val newStreetNorm = normalizeStreet(parsed.displayStreetText)
-        val effectiveSolidManeuver = if (isApproachingDestination && !parsed.isRerouting) {
+        val effectiveStreetText = when {
+            isApproachingDestination && lastDestinationStreet.isNotBlank() &&
+                (cleanedLabel.isBlank() || cleanedLabel.equals("Chegando", ignoreCase = true) ||
+                    cleanedLabel.equals("Casa", ignoreCase = true)) -> lastDestinationStreet
+            cleanedLabel.isNotBlank() -> cleanedLabel
+            else -> parsed.displayStreetText
+        }
+        val newStreetNorm = normalizeStreet(effectiveStreetText)
+        val effectiveSolidManeuver = if (
+            isApproachingDestination &&
+            !parsed.isRerouting &&
+            (parsed.solidManeuverCode == BajajProtocol.ARROW_STRAIGHT_SOLID ||
+                parsed.solidManeuverCode == BajajProtocol.ARROW_DESTINATION_SOLID)
+        ) {
             if (parsed.distanceMeters > 45) BajajProtocol.ARROW_STRAIGHT_SOLID else BajajProtocol.ARROW_DESTINATION_SOLID
         } else {
             parsed.solidManeuverCode
         }
+        val continuingDestinationApproach = wasNavigating &&
+            sameProvider &&
+            !isArrivedState &&
+            isApproachingDestination &&
+            parsed.isApproachingDestination &&
+            !parsed.isTurnDistanceExact
         val sameManeuver = wasNavigating &&
             sameProvider &&
             !isArrivedState &&
@@ -230,8 +327,8 @@ class MapsHybridNavigator(
         isArrivedState = false
         isRerouting = parsed.isRerouting
         anchorSolidManeuver = effectiveSolidManeuver
-        if (parsed.displayStreetText.isNotBlank()) {
-            anchorStreetText = parsed.displayStreetText
+        if (effectiveStreetText.isNotBlank()) {
+            anchorStreetText = effectiveStreetText
             anchorStreetNorm = newStreetNorm
         }
         anchorRoundaboutExit = parsed.roundaboutExit
@@ -242,23 +339,28 @@ class MapsHybridNavigator(
         anchorTimeMs = now
 
         anchorHasValidEtd = parsed.hasRealTotalDistance && parsed.totalDistanceMeters >= 0
-        if (!wasNavigating || !sameManeuver || parsed.isRerouting) {
+        if (!wasNavigating || (!sameManeuver && !continuingDestinationApproach) || parsed.isRerouting) {
             anchorTurnMeters = parsed.distanceMeters
             anchorTotalMeters = if (anchorHasValidEtd) max(parsed.distanceMeters, parsed.totalDistanceMeters) else -1
-            traveledSinceAnchorMeters = 0.0
-        } else if (!parsed.isTurnDistanceExact) {
-            // ETD/ETA update without new turn distance: preserve last notification turn distance
-            anchorTotalMeters = if (anchorHasValidEtd) max(anchorTurnMeters, parsed.totalDistanceMeters) else -1
             traveledSinceAnchorMeters = 0.0
         } else {
-            // Google Maps notification is the authoritative source of truth while active
-            anchorTurnMeters = parsed.distanceMeters
-            anchorTotalMeters = if (anchorHasValidEtd) max(parsed.distanceMeters, parsed.totalDistanceMeters) else -1
-            traveledSinceAnchorMeters = 0.0
+            val resolved = resolveSameManeuverAnchor(
+                anchorTurnMeters = anchorTurnMeters,
+                traveledSinceAnchorMeters = traveledSinceAnchorMeters,
+                currentInterpolatedTurn = currentInterpolatedTurn,
+                currentInterpolatedTotal = currentInterpolatedTotal,
+                parsedDistanceMeters = parsed.distanceMeters,
+                parsedTotalDistanceMeters = parsed.totalDistanceMeters,
+                isTurnDistanceExact = parsed.isTurnDistanceExact,
+                hasValidEtd = anchorHasValidEtd
+            )
+            anchorTurnMeters = resolved.anchorTurnMeters
+            anchorTotalMeters = resolved.anchorTotalMeters
+            traveledSinceAnchorMeters = resolved.traveledSinceAnchorMeters
         }
 
-        // Stop final-leg GPS tracking while live Maps notifications are active
-        stopLocationUpdates()
+        // Keep GPS tracking active while navigating so distance counts down smoothly between Maps notification updates
+        ensureLocationUpdates()
 
         DebugLogManager.log(
             "NAV",
@@ -284,24 +386,32 @@ class MapsHybridNavigator(
         val currentTotal = currentInterpolatedTotalMeters(currentTurn)
         val recentlySawDestination = lastDestinationSeenMs > 0L &&
             (now - lastDestinationSeenMs) <= RECENT_DESTINATION_MEMORY_MS
-        val arrivalLabel = lastDestinationStreet.ifBlank { "Você chegou ao destino" }
+        val arrivalLabel = lastDestinationStreet
+            .ifBlank { anchorStreetText.takeIf { it.isNotBlank() && !it.equals("Google Maps", ignoreCase = true) } ?: "" }
+            .ifBlank { "Você chegou ao destino" }
+        val nearStraightOrDest = currentTurn in 13..120 &&
+            (anchorSolidManeuver == BajajProtocol.ARROW_STRAIGHT_SOLID ||
+                anchorSolidManeuver == BajajProtocol.ARROW_DESTINATION_SOLID)
 
         when {
             (isApproachingDestination || recentlySawDestination) &&
-                ((anchorHasValidEtd && currentTotal in 0..12) || currentTurn <= 12) -> {
+                ((anchorHasValidEtd && currentTotal in 0..10) || currentTurn <= 10) -> {
                 DebugLogManager.log("NAV", "Notification cleared -> enterArrival (turn=${currentTurn}m total=${currentTotal}m)")
                 enterArrivalState(activeProvider, arrivalLabel, null)
             }
-            (isApproachingDestination || recentlySawDestination) &&
-                (currentTurn in 13..350 || (anchorHasValidEtd && currentTotal in 13..350)) -> {
+            ((isApproachingDestination || recentlySawDestination) &&
+                (currentTurn in 11..350 || (anchorHasValidEtd && currentTotal in 11..350))) ||
+                nearStraightOrDest -> {
                 DebugLogManager.log("NAV", "Notification cleared -> finalLegGpsOnly (turn=${currentTurn}m total=${currentTotal}m)")
                 isFinalLegGpsOnly = true
                 isApproachingDestination = true
                 anchorTurnMeters = currentTurn
+                anchorStreetText = arrivalLabel
+                anchorStreetNorm = normalizeStreet(arrivalLabel)
                 traveledSinceAnchorMeters = 0.0
                 anchorSolidManeuver = if (currentTurn <= 45) BajajProtocol.ARROW_DESTINATION_SOLID else BajajProtocol.ARROW_STRAIGHT_SOLID
                 mainHandler.removeCallbacks(finalLegTimeoutRunnable)
-                mainHandler.postDelayed(finalLegTimeoutRunnable, 90_000L)
+                mainHandler.postDelayed(finalLegTimeoutRunnable, FINAL_LEG_TIMEOUT_MS)
                 ensureLocationUpdates()
                 emitCurrentOutput()
             }
@@ -340,7 +450,7 @@ class MapsHybridNavigator(
     }
 
     private fun handleLocationFix(location: Location, fromGps: Boolean) {
-        if (!isNavigating || isArrivedState || !isFinalLegGpsOnly) return
+        if (!isNavigating || isArrivedState) return
 
         val now = System.currentTimeMillis()
         val prevAnyFixMs = lastAnyFixTimeMs
@@ -410,8 +520,8 @@ class MapsHybridNavigator(
 
         val newTurn = currentInterpolatedTurnMeters()
         val newTotal = currentInterpolatedTotalMeters(newTurn)
-        if ((anchorTurnMeters > 0 || (anchorHasValidEtd && anchorTotalMeters > 0)) &&
-            (newTurn <= 10 || (anchorHasValidEtd && newTotal in 0..10))
+        if (isFinalLegGpsOnly && (anchorTurnMeters > 0 || (anchorHasValidEtd && anchorTotalMeters > 0)) &&
+            (newTurn <= 8 || (anchorHasValidEtd && newTotal in 0..8))
         ) {
             enterArrivalState(activeProvider, lastDestinationStreet.ifBlank { "Você chegou ao destino" }, null)
             return
@@ -479,7 +589,7 @@ class MapsHybridNavigator(
                 etaHours = anchorEtaHours,
                 etaMinutes = anchorEtaMinutes,
                 isAm = anchorIsAm,
-                sourceLabel = if (isFinalLegGpsOnly && gpsRefining) activeProvider.hybridDisplayName else activeProvider.displayName,
+                sourceLabel = if (gpsRefining) activeProvider.hybridDisplayName else activeProvider.displayName,
                 gpsActive = gpsRefining,
                 gpsAccuracyMeters = getLastAccuracyMeters(),
                 isArrived = isArrivedState

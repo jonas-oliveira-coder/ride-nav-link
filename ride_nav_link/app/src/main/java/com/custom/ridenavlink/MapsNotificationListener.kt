@@ -495,7 +495,8 @@ class MapsNotificationListener : NotificationListenerService() {
             val callOutcome = extractCallStateAndCaller(notification, extras, pkg, bleManager)
             if (callOutcome != null) {
                 val (callState, callerName) = callOutcome
-                sbn.key?.let { activeCallKeys.add(it) }
+                val callKey = sbn.key ?: "$pkg:${sbn.id}"
+                activeCallKeys.add(callKey)
                 val sourceTag = when (pkg) {
                     "com.whatsapp" -> "WhatsApp"
                     "com.whatsapp.w4b" -> "WhatsApp Business"
@@ -506,7 +507,8 @@ class MapsNotificationListener : NotificationListenerService() {
                     active = true,
                     callState = callState,
                     callerCandidate = callerName,
-                    sourceLabel = sourceTag
+                    sourceLabel = sourceTag,
+                    callKey = callKey
                 )
                 return
             }
@@ -582,8 +584,25 @@ class MapsNotificationListener : NotificationListenerService() {
             return
         }
 
-        val title = rawTitle
-        val text = rawText
+        var title = cleanGroupMessageCountSuffix(rawTitle)
+        var text = rawText
+        if (text.isBlank() || isMessageCountSummaryText(text)) {
+            extractLatestMessagingStyleText(extras)?.let { (sender, msgBody) ->
+                if (msgBody.isNotBlank()) {
+                    text = if (sender.isNotBlank() &&
+                        !sender.equals(title, ignoreCase = true) &&
+                        !msgBody.startsWith("$sender:", ignoreCase = true)
+                    ) {
+                        "$sender: $msgBody"
+                    } else {
+                        msgBody
+                    }
+                }
+                if (title.isBlank() && sender.isNotBlank()) {
+                    title = sender
+                }
+            }
+        }
 
         if (!isValidMessageAlert(title, text)) {
             return
@@ -596,15 +615,11 @@ class MapsNotificationListener : NotificationListenerService() {
             return
         }
 
-        // Avoid re-flashing cluster on silent updates (FLAG_ONLY_ALERT_ONCE)
+        // Avoid re-flashing cluster only when the notification content is identical
         val contentSig = "$pkg|$title|$text"
         val prev = activeAlertSignatures[sbnKey]
-        val isOnlyAlertOnce = (notification.flags and Notification.FLAG_ONLY_ALERT_ONCE) != 0
-        if (prev != null) {
-            val (prevPostTime, prevSig) = prev
-            if (prevSig == contentSig || (isOnlyAlertOnce && postTime <= prevPostTime)) {
-                return
-            }
+        if (prev != null && prev.second == contentSig) {
+            return
         }
         activeAlertSignatures[sbnKey] = postTime to contentSig
         if (activeAlertSignatures.size > 64) {
@@ -619,12 +634,21 @@ class MapsNotificationListener : NotificationListenerService() {
 
     private fun isCallCandidate(pkg: String?, notification: Notification?): Boolean {
         if (pkg.isNullOrBlank() || notification == null) return false
-        if (notification.category == Notification.CATEGORY_CALL) return true
         val isKnownCallPkg = CALL_PACKAGES.contains(pkg) ||
             pkg.contains("dialer") ||
             pkg.contains("telecom") ||
-            pkg.contains("incallui")
+            pkg.contains("incallui") ||
+            pkg.contains("phone") ||
+            pkg.contains("call") ||
+            pkg.contains("telegram") ||
+            pkg.contains("signal") ||
+            pkg.contains("teams") ||
+            pkg.contains("meet") ||
+            pkg.contains("zoom")
+        val rawCallType = notification.extras?.getInt("android.callType", -1) ?: -1
+        if (rawCallType in 1..3) return true
         if (!isKnownCallPkg) return false
+        if (notification.category == Notification.CATEGORY_CALL) return true
 
         val hasCallStyle = notification.extras?.containsKey("android.callPerson") == true ||
             notification.extras?.containsKey("android.callType") == true
@@ -654,16 +678,19 @@ class MapsNotificationListener : NotificationListenerService() {
             it.title?.toString()?.lowercase(Locale.getDefault())
         } ?: emptyList()
 
+        val rawCallType = extras.getInt("android.callType", -1)
+        val isRealCallStyle = (rawCallType in 1..3) || notification.category == Notification.CATEGORY_CALL
+
         val hasAnswerAction = actionLabels.any {
             it.contains("atender") || it.contains("answer") || it.contains("aceitar") || it.contains("accept")
         }
         val hasEndOnlyAction = !hasAnswerAction && actionLabels.any {
             it.contains("desligar") || it.contains("encerrar") || it.contains("hang up") ||
-                it.contains("end call") || it.contains("silenciar") || it.contains("mute") ||
-                it.contains("speaker") || it.contains("alto-falante")
+                it.contains("end call") ||
+                (isRealCallStyle && (it.contains("silenciar") || it.contains("mute") ||
+                    it.contains("speaker") || it.contains("alto-falante")))
         }
 
-        val rawCallType = extras.getInt("android.callType", -1)
         val textLower = (
             extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
                 ?: extras.getCharSequence("android.text")?.toString()
@@ -675,7 +702,7 @@ class MapsNotificationListener : NotificationListenerService() {
             hasAnswerAction || rawCallType == 1 || textLower.contains("recebida") || textLower.contains("incoming") || textLower.contains("tocando") ->
                 BajajProtocol.CALL_INCOMING
             hasEndOnlyAction || rawCallType == 2 || textLower.contains("em andamento") || textLower.contains("ongoing") ||
-                "\\b\\d{1,2}:\\d{2}\\b".toRegex().containsMatchIn(textLower) ->
+                (isRealCallStyle && "\\b\\d{1,2}:\\d{2}\\b".toRegex().containsMatchIn(textLower)) ->
                 BajajProtocol.CALL_ACTIVE
             notification.category == Notification.CATEGORY_CALL ->
                 BajajProtocol.CALL_INCOMING
@@ -693,21 +720,35 @@ class MapsNotificationListener : NotificationListenerService() {
             }
         }
 
-        val candidates = mutableListOf<String>()
+        val conversationTitle = extras.getCharSequence("android.conversationTitle")?.toString()?.trim()
+        val isGroupCall = extras.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION, false) ||
+            !conversationTitle.isNullOrBlank() ||
+            textLower.contains("grupo") ||
+            textLower.contains("group")
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            extras.getParcelable("android.callPerson", Person::class.java)
-                ?.name?.toString()?.let { candidates.add(it) }
+        val candidates = mutableListOf<String>()
+        val callPersonName = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            extras.getParcelable("android.callPerson", Person::class.java)?.name?.toString()
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             @Suppress("DEPRECATION")
-            val callPerson = extras.get("android.callPerson") as? Person
-            callPerson?.name?.toString()?.let { candidates.add(it) }
+            (extras.get("android.callPerson") as? Person)?.name?.toString()
+        } else {
+            null
         }
 
-        extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.let { candidates.add(it) }
-        extras.getCharSequence(Notification.EXTRA_TITLE_BIG)?.toString()?.let { candidates.add(it) }
-        extras.getCharSequence("android.conversationTitle")?.toString()?.let { candidates.add(it) }
-        extras.getCharSequence("android.title")?.toString()?.let { candidates.add(it) }
+        if (isGroupCall) {
+            conversationTitle?.let { candidates.add(it) }
+            extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.let { candidates.add(it) }
+            extras.getCharSequence(Notification.EXTRA_TITLE_BIG)?.toString()?.let { candidates.add(it) }
+            extras.getCharSequence("android.title")?.toString()?.let { candidates.add(it) }
+            callPersonName?.let { candidates.add(it) }
+        } else {
+            extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.let { candidates.add(it) }
+            callPersonName?.let { candidates.add(it) }
+            extras.getCharSequence(Notification.EXTRA_TITLE_BIG)?.toString()?.let { candidates.add(it) }
+            conversationTitle?.let { candidates.add(it) }
+            extras.getCharSequence("android.title")?.toString()?.let { candidates.add(it) }
+        }
         extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.let { candidates.add(it) }
         extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.let { candidates.add(it) }
 
@@ -784,6 +825,13 @@ class MapsNotificationListener : NotificationListenerService() {
         ) return true
         if ("^\\d{1,2}:\\d{2}(:\\d{2})?$".toRegex().matches(norm)) return true
         val genericPhrases = listOf(
+            "chamada de voz em grupo",
+            "chamada de video em grupo",
+            "chamada em grupo",
+            "chamada do whatsapp",
+            "ligacao do whatsapp",
+            "recebendo chamada",
+            "em chamada",
             "chamada de voz",
             "chamada de video",
             "chamada recebida",
@@ -798,6 +846,9 @@ class MapsNotificationListener : NotificationListenerService() {
             "ligacao em andamento",
             "criptografada de ponta a ponta",
             "end-to-end encrypted",
+            "group voice call",
+            "group video call",
+            "group call",
             "incoming call",
             "incoming voice call",
             "incoming video call",
@@ -1020,11 +1071,13 @@ class MapsNotificationListener : NotificationListenerService() {
         val fallbackKey = key ?: "$pkg:${sbn.id}"
         activeAlertSignatures.remove(fallbackKey)
         val wasMonitoredKey = activeMonitoredAlertKeys.remove(fallbackKey)
-        val wasTrackedCall = (key != null && activeCallKeys.remove(key)) ||
+        val wasTrackedCall = activeCallKeys.remove(fallbackKey) ||
+            (key != null && activeCallKeys.remove(key)) ||
             (notification.category == Notification.CATEGORY_CALL &&
                 (CALL_PACKAGES.contains(pkg) || pkg.contains("incallui") || pkg.contains("dialer") || pkg.contains("telecom")))
 
-        if (wasTrackedCall && activeCallKeys.isEmpty()) {
+        if (wasTrackedCall && (activeCallKeys.isEmpty() || !hasActiveCallNotifications())) {
+            activeCallKeys.clear()
             lastCallDeclineIntent = null
             bleManager.updateNotificationCallState(
                 active = false,
@@ -1105,6 +1158,46 @@ class MapsNotificationListener : NotificationListenerService() {
         } catch (_: Exception) {
             pkg
         }
+    }
+
+    private fun hasActiveCallNotifications(): Boolean {
+        return try {
+            activeNotifications?.any { active ->
+                isCallCandidate(active.packageName, active.notification)
+            } == true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun cleanGroupMessageCountSuffix(title: String): String {
+        if (title.isBlank()) return ""
+        return title.replace("\\s*\\(\\d+\\s+(?:mensagens|novas\\s+mensagens|messages|new\\s+messages)\\)\\s*$".toRegex(RegexOption.IGNORE_CASE), "")
+            .trim()
+    }
+
+    private fun isMessageCountSummaryText(text: String): Boolean {
+        val norm = GoogleMapsNotificationParser.normalizeForMatch(text)
+        return norm.matches("^\\d+\\s+(?:novas\\s+mensagens|mensagens|new\\s+messages|messages).*$".toRegex())
+    }
+
+    @Suppress("DEPRECATION")
+    private fun extractLatestMessagingStyleText(extras: Bundle): Pair<String, String>? {
+        val parcelables = extras.getParcelableArray(Notification.EXTRA_MESSAGES) ?: return null
+        if (parcelables.isEmpty()) return null
+        val lastBundle = parcelables.lastOrNull() as? Bundle ?: return null
+        val msgBody = lastBundle.getCharSequence("text")?.toString()?.trim().orEmpty()
+        if (msgBody.isEmpty()) return null
+        val senderPerson = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            lastBundle.getParcelable("sender_person", Person::class.java)?.name?.toString()?.trim()
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            (lastBundle.get("sender_person") as? Person)?.name?.toString()?.trim()
+        } else {
+            null
+        }
+        val sender = senderPerson?.takeIf { it.isNotEmpty() }
+            ?: lastBundle.getCharSequence("sender")?.toString()?.trim().orEmpty()
+        return sender to msgBody
     }
 
     private fun isValidMessageAlert(title: String, text: String): Boolean {

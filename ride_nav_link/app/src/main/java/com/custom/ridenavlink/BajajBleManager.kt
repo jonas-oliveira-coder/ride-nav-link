@@ -137,6 +137,7 @@ class BajajBleManager(
     private var notificationCallActive = false
     private var notificationCallState = BajajProtocol.CALL_NO_CALL
     private var notificationCallerName = ""
+    private var activeNotificationCallKey = ""
     private var briefRoadAlertActive = false
     private var briefRoadAlertLabel = ""
     private val clearBriefRoadAlertRunnable = Runnable {
@@ -145,6 +146,9 @@ class BajajBleManager(
         syncCallStateToCluster()
     }
     private var hasActiveSmartAppAlerts = false
+    private var lastAlertType: Byte = BajajProtocol.ALERT_WHATSAPP
+    private var lastAlertMessage = ""
+    private var pendingAlertRetry = false
     private var hasActiveMissedCallAlert = false
     private var pendingIncomingPlaceholderRunnable: Runnable? = null
     private var lastCallDebugSummary = "Livre"
@@ -531,7 +535,7 @@ class BajajBleManager(
         override fun run() {
             if (bluetoothGatt != null && isMtuReady) {
                 sendPhoneStatus()
-                if (isNavigating) {
+                if (isNavigating && (System.currentTimeMillis() - lastNavBleWriteMs) >= 500L) {
                     sendNavigationPacket(
                         lastDistanceMeters,
                         lastManeuverCode,
@@ -960,10 +964,34 @@ class BajajBleManager(
         active: Boolean,
         callState: Int,
         callerCandidate: String,
-        sourceLabel: String
+        sourceLabel: String,
+        callKey: String = ""
     ) {
-        notificationCallActive = active
         if (active) {
+            if (notificationCallActive &&
+                notificationCallState == BajajProtocol.CALL_INCOMING &&
+                callState == BajajProtocol.CALL_ACTIVE &&
+                callKey.isNotBlank() &&
+                activeNotificationCallKey.isNotBlank() &&
+                callKey != activeNotificationCallKey
+            ) {
+                return
+            }
+
+            val isKeyChanged = callKey.isNotBlank() &&
+                activeNotificationCallKey.isNotBlank() &&
+                callKey != activeNotificationCallKey
+            val isNewIncomingTransition = !notificationCallActive ||
+                (notificationCallState != BajajProtocol.CALL_INCOMING && callState == BajajProtocol.CALL_INCOMING)
+
+            if (isKeyChanged || isNewIncomingTransition) {
+                notificationCallerName = ""
+            }
+            if (callKey.isNotBlank()) {
+                activeNotificationCallKey = callKey
+            }
+
+            notificationCallActive = true
             notificationCallState = callState
             val cleaned = callerCandidate.trim()
             if (cleaned.isNotEmpty()) {
@@ -973,10 +1001,12 @@ class BajajBleManager(
             }
             val modeTxt = if (callState == BajajProtocol.CALL_ACTIVE) "ativa" else "tocando"
             lastCallDebugSummary = "$sourceLabel ($modeTxt): $notificationCallerName"
-            DebugLogManager.log("CALL", "Notification call active ($sourceLabel, state=$callState): $notificationCallerName")
+            DebugLogManager.log("CALL", "Notification call active ($sourceLabel, state=$callState, key=$callKey): $notificationCallerName")
         } else {
+            notificationCallActive = false
             notificationCallState = BajajProtocol.CALL_NO_CALL
             notificationCallerName = ""
+            activeNotificationCallKey = ""
             DebugLogManager.log("CALL", "Notification call cleared ($sourceLabel)")
         }
         syncCallStateToCluster()
@@ -1558,6 +1588,10 @@ class BajajBleManager(
                     lastIsAm
                 )
             }
+            if (hasActiveSmartAppAlerts && lastAlertMessage.isNotBlank()) {
+                val packet = BajajProtocol.createAlertPacket(lastAlertType, lastAlertMessage)
+                enqueueWrite(CHAR_ALERTS, packet, replacePending = false)
+            }
         }
 
         override fun onCharacteristicWrite(
@@ -1570,7 +1604,19 @@ class BajajBleManager(
                 recordDebug("Falha ao enviar para o painel")
                 Log.w(TAG, "onCharacteristicWrite uuid=${characteristic.uuid} status=$status")
                 DebugLogManager.log("BLE", "Write failed uuid=${characteristic.uuid} status=$status")
+                if (characteristic.uuid == CHAR_ALERTS && hasActiveSmartAppAlerts && lastAlertMessage.isNotBlank() && !pendingAlertRetry) {
+                    pendingAlertRetry = true
+                    mainHandler.postDelayed({
+                        if (isConnected() && hasActiveSmartAppAlerts && lastAlertMessage.isNotBlank()) {
+                            val retryPacket = BajajProtocol.createAlertPacket(lastAlertType, lastAlertMessage)
+                            enqueueWrite(CHAR_ALERTS, retryPacket, replacePending = false)
+                        }
+                    }, 300L)
+                }
             } else if (characteristic.uuid == CHAR_ALERTS || characteristic.uuid == CHAR_CALLS) {
+                if (characteristic.uuid == CHAR_ALERTS) {
+                    pendingAlertRetry = false
+                }
                 Log.d(TAG, "Enviado com sucesso (${characteristic.uuid})")
                 recordDebug("Aviso enviado ao painel")
             }
@@ -2174,8 +2220,16 @@ class BajajBleManager(
 
     fun sendAlertNotification(alertType: Byte, message: String) {
         val cleanMsg = cleanForClusterText(message).ifBlank { "Nova mensagem" }
-        val packet = BajajProtocol.createAlertPacket(alertType, cleanMsg)
+        val wasActive = hasActiveSmartAppAlerts
+        lastAlertType = alertType
+        lastAlertMessage = cleanMsg
+        pendingAlertRetry = false
         hasActiveSmartAppAlerts = true
+        if (wasActive && isConnected()) {
+            // Pulse-reset active alert so the Bajaj cluster re-triggers the blink/alert on a new message
+            enqueueWrite(CHAR_ALERTS, ByteArray(40), replacePending = false)
+        }
+        val packet = BajajProtocol.createAlertPacket(alertType, cleanMsg)
         enqueueWrite(CHAR_ALERTS, packet, replacePending = false)
         val kind = if (alertType == BajajProtocol.ALERT_SMS) "SMS" else "Mensagens"
         lastAlertDispatchSummary = "Piscando ($kind): \"$cleanMsg\""
@@ -2187,6 +2241,8 @@ class BajajBleManager(
 
     fun clearPanelAlerts() {
         hasActiveSmartAppAlerts = false
+        lastAlertMessage = ""
+        pendingAlertRetry = false
         hasActiveMissedCallAlert = false
         enqueueWrite(CHAR_ALERTS, ByteArray(40), replacePending = true)
         enqueueWrite(CHAR_CALLS, ByteArray(74), replacePending = true)
@@ -2244,7 +2300,6 @@ class BajajBleManager(
      */
     fun sendSmartAppAlert(appLabel: String, title: String, text: String, packageName: String = "") {
         val payload = formatNotificationPayload(appLabel, title, text)
-        hasActiveSmartAppAlerts = true
         val alertType = if (isSmsAppPackage(packageName)) {
             BajajProtocol.ALERT_SMS
         } else {
@@ -2256,6 +2311,8 @@ class BajajBleManager(
     fun clearSmartAppAlertsIfActive() {
         if (!hasActiveSmartAppAlerts) return
         hasActiveSmartAppAlerts = false
+        lastAlertMessage = ""
+        pendingAlertRetry = false
         enqueueWrite(CHAR_ALERTS, ByteArray(40), replacePending = true)
         lastAlertDispatchSummary = "Notificações de mensagem limpas"
         DebugLogManager.log("ALERT", "Cleared CHAR_ALERTS (monitored app notifications dismissed)")
